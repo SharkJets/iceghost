@@ -111,7 +111,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Open http://localhost:8080 (change the port with `ICEGHOST_PORT` in `.env`). The login cookie is Secure, so for anything beyond localhost put it behind HTTPS (see Deploy). Logging in from another device over plain http (e.g. http://192.168.x.x:8080) needs HTTPS in front or `ICEGHOST_DEV=1` in `.env`; localhost and 127.0.0.1 work as is. Data lives in the `iceghost-data` volume. Then enroll a machine (below).
+Open http://localhost:8080 (change the port with `ICEGHOST_PORT` in `.env`). The login cookie is Secure, so for anything beyond localhost put it behind HTTPS (see Deploy). Logging in from another device over plain http (e.g. http://192.168.x.x:8080) needs HTTPS in front or `ICEGHOST_DEV=1` in `.env`; localhost and 127.0.0.1 work as is. A runner on another PC also needs `--allow-http` at enrollment for a plain-http server (see Security). Data lives in the `iceghost-data` volume. Then enroll a machine (below).
 
 ## Run from source
 
@@ -147,7 +147,7 @@ The desktop app reads `ICEGHOST_URL` (see Desktop app).
 ## Deploy
 
 1. Image: a push to `main` runs `.github/workflows/pipeline.yml`, which builds and pushes `skidvis/iceghost:latest`. By hand: `docker build -t skidvis/iceghost:latest . && docker push skidvis/iceghost:latest`. Use your own image name if you fork.
-2. Kubernetes: `deploy/kubernetes.yaml` holds a Secret, a 1 Gi PersistentVolumeClaim for the SQLite file, a single-replica Deployment (strategy `Recreate`: one SQLite file, never two pods), a Service and an nginx Ingress. If you use flux-gitops, copy the file into your cluster's deployments directory. Edit the PVC `storageClassName`, the `TZ` value and the Ingress host to match your cluster.
+2. Kubernetes: `deploy/kubernetes.yaml` holds a Secret, a 1 Gi PersistentVolumeClaim for the SQLite file, a single-replica Deployment (strategy `Recreate`: one SQLite file, never two pods), a Service, a NetworkPolicy that admits only the ingress-nginx controller (needs a CNI that enforces it), and an nginx Ingress. If you use flux-gitops, copy the file into your cluster's deployments directory. Edit the PVC `storageClassName`, the `TZ` value and the Ingress host to match your cluster.
 3. Set the admin password: replace `REPLACE_ME` in the `iceghost-secrets` Secret with a password of at least 12 characters. Do not commit the real value.
 4. Public hostname: the manifest's Ingress uses `example.com` as its example host; change it to your domain. With a Cloudflare tunnel, go to **Cloudflare Zero Trust > Networks > Tunnels >** your tunnel **> Public Hostnames** and add:
 
@@ -304,7 +304,9 @@ Only state changes notify; a session first seen already in that state, and a res
 
 - The server can make an enrolled PC run `claude`, `codex` or `pi` with any prompt the logged-in admin types, in the working directory of a session the runner reported. With a permissive `extraArgs` flag that is remote code execution on that PC as that user. Guard the admin password and machine tokens accordingly.
 - Machine tokens are 32 random bytes (base64url), shown once and stored only as a SHA-256 hash. Deleting a machine revokes its token.
-- The admin password is compared as SHA-256 digests in fixed time. The login endpoint has a global rate limit of 5 attempts per minute. It is global on purpose: behind a tunnel or ingress the client IP may be the same for everyone. The cost is that an attacker can lock you out for a minute.
+- The admin password is compared as SHA-256 digests in fixed time. Login allows 5 attempts a minute per client, plus 60 a minute in total. The client is the `X-Real-IP` header (ingress-nginx sets it from `CF-Connecting-IP`), else the connection address. Anyone who reaches the app without going through the proxy can forge that header and only hits the shared 60, so in Kubernetes keep the NetworkPolicy from `deploy/kubernetes.yaml`, which lets only the ingress controller reach the pod.
+- The runner refuses plain `http://` to anything but this PC (localhost, 127.0.0.1, ::1), since the machine token, transcripts and commands travel on it. `--allow-http` at enrollment (saved as `"allowHttp": true`) overrides this for a network you trust.
+- A runner report only ever changes its own machine's sessions. A PC enrolled twice leaves its old machine entry behind; delete that entry on the Machines page to drop its sessions.
 - Auth cookie `ig_auth`: HttpOnly, Secure (unless `ICEGHOST_DEV=1`), SameSite Lax, 30 days sliding. Changing `ICEGHOST_ADMIN_PASSWORD` and restarting signs out every session; logout only signs out the current browser.
 - CSRF: on top of SameSite, non-GET requests to `/api` are rejected with 403 when `Sec-Fetch-Site` is present and is not `same-origin` or `none`.
 - The prompt is written to the CLI's stdin, so it never appears in process listings. The session id must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Messages are 1 to 20000 characters. CLI error output sent back is redacted for bearer tokens and keys.

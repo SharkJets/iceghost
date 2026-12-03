@@ -52,13 +52,15 @@ builder.Services.AddAuthorization();
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    // Global (unpartitioned) on purpose: behind cloudflared+nginx RemoteIpAddress may be the ingress for everyone,
-    // so per-IP would be bypassable or shared. Cost: an attacker can lock out the admin for the window.
-    o.AddFixedWindowLimiter("login", p =>
-    {
-        p.PermitLimit = 5;
-        p.Window = TimeSpan.FromMinutes(1);
-    });
+    // 5 tries a minute per client, so one caller can no longer lock the admin out. Behind ingress-nginx the client is
+    // X-Real-IP (nginx sets it from CF-Connecting-IP); without a proxy, the socket address. Anyone who can reach the app
+    // directly can forge X-Real-IP to dodge their own bucket, so a shared cap still bounds the total.
+    o.AddPolicy("login", ctx => RateLimitPartition.GetFixedWindowLimiter(LoginClient(ctx),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(1) }));
+    o.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+        ctx.Request.Path.StartsWithSegments("/api/login")
+            ? RateLimitPartition.GetFixedWindowLimiter("login-all", _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) })
+            : RateLimitPartition.GetNoLimiter(""));
 });
 
 var app = builder.Build();
@@ -90,4 +92,8 @@ app.MapFallbackToFile("index.html");
 
 app.Run();
 
-public partial class Program { }
+public partial class Program
+{
+    static string LoginClient(HttpContext ctx) =>
+        ctx.Request.Headers["X-Real-IP"].FirstOrDefault() is { Length: > 0 and <= 64 } ip ? ip : ctx.Connection.RemoteIpAddress?.ToString() ?? "";
+}

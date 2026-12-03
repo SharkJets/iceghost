@@ -86,12 +86,9 @@ public sealed class IceStore
         if (r.Sessions is not null)
         {
             var old = db.Sessions.Where(s => s.MachineId == machineId).ToDictionary(s => s.SessionId, s => s.State);
+            // only this machine's rows: the hostname is runner-supplied, so it never selects another machine's data.
+            // A re-enrolled PC's stale twin is removed by the admin (Machines > delete cascades to its sessions).
             db.Sessions.RemoveRange(db.Sessions.Where(s => s.MachineId == machineId));
-            // a re-enrolled PC leaves a stale twin (same hostname) whose sessions can never be served: drop them, keep the machine row
-            var ghosts = db.Machines.AsEnumerable()
-                .Where(o => o.Id != machineId && string.Equals(o.Hostname, r.Hostname, StringComparison.OrdinalIgnoreCase) && o.Hostname is not null && !(o.LastSeen > now - OnlineWindow))
-                .Select(o => o.Id).ToList();
-            if (ghosts.Count > 0) db.Sessions.RemoveRange(db.Sessions.Where(s => ghosts.Contains(s.MachineId)));
             var fresh = r.Sessions.GroupBy(s => s.SessionId).Select(g => g.OrderByDescending(x => x.LastActivity).First()).ToList(); // duplicate files per id: latest activity wins, ties the first
             if (m.NotifyNeedsInput || m.NotifyDone)
             {

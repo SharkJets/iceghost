@@ -100,6 +100,31 @@ spec:
   selector:
     app: iceghost
 ---
+# Only the ingress controller may reach Iceghost, so in-cluster pods cannot bypass the ingress (or forge the
+# X-Real-IP header the login limit keys on). Needs a CNI that enforces NetworkPolicy (Calico, Cilium, ...).
+# Labels match the ingress-nginx Helm chart; adjust for another controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iceghost
+  namespace: default
+spec:
+  podSelector:
+    matchLabels:
+      app: iceghost
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ingress-nginx
+          app.kubernetes.io/component: controller
+    ports:
+    - port: 8080
+      protocol: TCP
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

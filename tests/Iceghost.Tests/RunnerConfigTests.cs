@@ -79,6 +79,32 @@ public class RunnerConfigTests : IDisposable
     }
 
     [Fact]
+    public void Server_url_policy()
+    {
+        Assert.Null(RunnerConfig.ServerProblem("https://ice.example.com", false));
+        Assert.Null(RunnerConfig.ServerProblem("http://localhost:5000", false));
+        Assert.Null(RunnerConfig.ServerProblem("http://127.0.0.1:8080", false));
+        Assert.Null(RunnerConfig.ServerProblem("http://[::1]:8080", false));
+        Assert.StartsWith("refusing plain http to 192.168.1.5", RunnerConfig.ServerProblem("http://192.168.1.5:8080", false));
+        Assert.StartsWith("refusing plain http", RunnerConfig.ServerProblem("http://localhost.evil.com", false));
+        Assert.Null(RunnerConfig.ServerProblem("http://192.168.1.5:8080", true));
+        Assert.StartsWith("server must be", RunnerConfig.ServerProblem("ftp://x", true));
+    }
+
+    [Fact]
+    public async Task Http_enrollment_refused_and_not_saved()
+    {
+        var err = new StringWriter();
+        var old = Console.Error;
+        Console.SetError(err);
+        try { Assert.Equal(2, await Iceghost.Runner.Program.Main(["run", "--server", "http://10.0.0.2:8080", "--token", "t", "--state-dir", _dir])); }
+        finally { Console.SetError(old); }
+        Assert.Contains("refusing plain http", err.ToString());
+        Assert.False(File.Exists(Path.Combine(_dir, "config.json")));
+        Assert.Equal(["--allow-http", "--state-dir"], Iceghost.Runner.Program.ParseFlags(["--allow-http", "--state-dir", "d"]).Keys);
+    }
+
+    [Fact]
     public void Save_replaces_stale_tmp_and_leaves_no_tmp()
     {
         Directory.CreateDirectory(_dir);

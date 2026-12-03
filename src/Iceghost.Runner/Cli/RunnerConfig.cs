@@ -3,9 +3,19 @@ using Iceghost.Contracts;
 
 namespace Iceghost.Runner.Cli;
 
-public record RunnerConfig(string Server, string Token, Dictionary<Runtime, string[]> ExtraArgs, int TimeoutMinutes = 30, Dictionary<Runtime, string[]>? Roots = null, int MaxParallel = 4, int MaxTurnMinutes = 360, Dictionary<Runtime, string>? Exe = null, bool Hooks = true)
+public record RunnerConfig(string Server, string Token, Dictionary<Runtime, string[]> ExtraArgs, int TimeoutMinutes = 30, Dictionary<Runtime, string[]>? Roots = null, int MaxParallel = 4, int MaxTurnMinutes = 360, Dictionary<Runtime, string>? Exe = null, bool Hooks = true, bool AllowHttp = false)
 {
     private const string FileName = "config.json";
+
+    /// <summary>Why the server URL is refused, or null. The token and transcripts travel on it, so plain http only to this PC unless allowed.</summary>
+    public static string? ServerProblem(string? server, bool allowHttp)
+    {
+        if (server is null) return null; // nothing to check yet: the "run with --server" message covers it
+        if (!Uri.TryCreate(server, UriKind.Absolute, out var u) || u.Scheme is not ("https" or "http"))
+            return $"server must be an http(s) URL: {server}";
+        if (u.Scheme == "https" || u.IsLoopback || allowHttp) return null;
+        return $"refusing plain http to {u.Host}: the machine token and transcripts would cross the network unencrypted. Use https, or add --allow-http (saved as \"allowHttp\": true) on a network you trust.";
+    }
 
     public static string StateDir()
     {

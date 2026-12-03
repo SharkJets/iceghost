@@ -120,6 +120,26 @@ public class UiEndpointsTests
         for (var i = 0; i < 5; i++)
             Assert.Equal(HttpStatusCode.Unauthorized, (await c.PostAsJsonAsync("/api/login", new { password = "nope" })).StatusCode);
         Assert.Equal(HttpStatusCode.TooManyRequests, (await c.PostAsJsonAsync("/api/login", new { password = "nope" })).StatusCode);
+        // another client (as nginx reports it) is not locked out by the first
+        var other = new HttpRequestMessage(HttpMethod.Post, "/api/login") { Content = JsonContent.Create(new { password = "nope" }) };
+        other.Headers.Add("X-Real-IP", "203.0.113.9");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.SendAsync(other)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Login_shared_cap_bounds_forged_clients()
+    {
+        using var f = Make();
+        var c = f.CreateClient();
+        var codes = new List<HttpStatusCode>();
+        for (var i = 0; i < 61; i++)
+        {
+            var r = new HttpRequestMessage(HttpMethod.Post, "/api/login") { Content = JsonContent.Create(new { password = "nope" }) };
+            r.Headers.Add("X-Real-IP", $"198.51.100.{i}"); // a fresh "client" every try
+            codes.Add((await c.SendAsync(r)).StatusCode);
+        }
+        Assert.All(codes.Take(60), s => Assert.Equal(HttpStatusCode.Unauthorized, s));
+        Assert.Equal(HttpStatusCode.TooManyRequests, codes[60]);
     }
 
     [Fact]

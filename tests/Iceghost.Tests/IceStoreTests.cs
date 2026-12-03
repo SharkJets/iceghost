@@ -65,16 +65,15 @@ public sealed class IceStoreTests : IDisposable
     }
 
     [Fact]
-    public void Reenrolled_host_clears_ghost_sessions()
+    public void Report_never_touches_another_machines_sessions()
     {
-        var s = Store(); var (old, _) = s.CreateMachine("old"); var (fresh, _) = s.CreateMachine("new"); var (other, _) = s.CreateMachine("other");
-        s.ApplyReport(old, Full(Sess("s1")), T);
-        s.ApplyReport(other, new("OTHER", "linux", [Sess("s2")]), T);
-        s.ApplyReport(fresh, Full(Sess("s3")), T.AddMinutes(1)); // old still online (<2 min): kept
-        Assert.Equal(["s1", "s2", "s3"], s.ListSessions(T).Select(r => r.SessionId).Order());
-        s.ApplyReport(fresh, new("H", "linux", [Sess("s3")]), T.AddMinutes(3));
-        Assert.Equal(["s2", "s3"], s.ListSessions(T).Select(r => r.SessionId).Order());
-        Assert.Equal(3, s.ListMachines().Count);
+        var s = Store(); var (victim, _) = s.CreateMachine("victim"); var (attacker, _) = s.CreateMachine("attacker");
+        s.ApplyReport(victim, Full(Sess("s1")), T);
+        // offline victim, attacker claims its hostname: victim's sessions stay
+        s.ApplyReport(attacker, Full(Sess("s2")), T.AddHours(1));
+        Assert.Equal(["s1", "s2"], s.ListSessions(T).Select(r => r.SessionId).Order());
+        Assert.True(s.DeleteMachine(victim)); // the admin's way to drop a stale twin
+        Assert.Equal(["s2"], s.ListSessions(T).Select(r => r.SessionId));
     }
 
     [Fact]

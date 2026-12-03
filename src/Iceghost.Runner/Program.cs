@@ -17,7 +17,7 @@ public static class Program
                 ParseFlags(args.Skip(2)).GetValueOrDefault("--state-dir") ?? RunnerConfig.StateDir(), DateTimeOffset.UtcNow);
         if (args.Length == 0 || args[0] != "run")
         {
-            Console.Error.WriteLine("usage: iceghost-runner run [--server URL --token TOKEN] [--state-dir PATH] [--headless [--foreground]]");
+            Console.Error.WriteLine("usage: iceghost-runner run [--server URL --token TOKEN [--allow-http]] [--state-dir PATH] [--headless [--foreground]]");
             return 2;
         }
 
@@ -41,9 +41,15 @@ public static class Program
             Console.Error.WriteLine($"config.json is invalid: {Path.Combine(dir, "config.json")}");
             return 2;
         }
+        var allowHttp = flags.ContainsKey("--allow-http") || cfg?.AllowHttp == true;
+        if (RunnerConfig.ServerProblem(server ?? cfg?.Server, allowHttp) is { } bad)
+        {
+            Console.Error.WriteLine(bad);
+            return 2;
+        }
         if (server is not null && token is not null)
         {
-            cfg = (cfg ?? new RunnerConfig(server, token, new())) with { Server = server, Token = token };
+            cfg = (cfg ?? new RunnerConfig(server, token, new())) with { Server = server, Token = token, AllowHttp = allowHttp };
             RunnerConfig.Save(dir, cfg);
         }
         else if (cfg is null)
@@ -118,13 +124,13 @@ public static class Program
     public static string? PickToken(IReadOnlyDictionary<string, string> flags, string? env) =>
         flags.GetValueOrDefault("--token") ?? (string.IsNullOrEmpty(env) ? null : env);
 
-    // ponytail: flag pairs plus --headless/--foreground, no CLI library; add one when subcommands grow
+    // ponytail: flag pairs plus --headless/--foreground/--allow-http, no CLI library; add one when subcommands grow
     public static Dictionary<string, string> ParseFlags(IEnumerable<string> args)
     {
         var list = args.ToList();
         var flags = new Dictionary<string, string>();
         for (var i = 0; i < list.Count; i++)
-            if (list[i] is "--headless" or "--foreground") flags[list[i]] = "true";
+            if (list[i] is "--headless" or "--foreground" or "--allow-http") flags[list[i]] = "true";
             else if (i + 1 < list.Count) flags[list[i]] = list[++i];
         return flags;
     }
