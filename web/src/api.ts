@@ -18,7 +18,8 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
 
 export type SessionRow = {
   machineId: number; machine: string; runtime: string; sessionId: string; cwd: string
-  title: string | null; state: string; lastActivity: string; pendingCommands: number; lastAction?: string | null; name?: string | null
+  title: string | null; state: string; lastActivity: string; pendingCommands: number; lastAction?: string | null; name?: string | null; blocked?: string | null
+  contextTokens?: number | null; contextWindow?: number | null; cacheTtlMinutes?: number | null
 }
 export type Entry = { role: string; text: string; at: string }
 export type CommandRow = { id: number; text: string; status: string; output: string | null; createdAt: string; startedAt?: string | null; heartbeatAt?: string | null; hasImage?: boolean }

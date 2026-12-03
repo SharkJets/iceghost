@@ -126,6 +126,28 @@ public sealed class RuntimeAdapterTests
     }
 
     [Fact]
+    public async Task Claude_compact_goes_on_argv_and_counts_as_done()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var win = OperatingSystem.IsWindows();
+            var path = Path.Combine(dir, win ? "fake.cmd" : "fake.sh");
+            var args = Path.Combine(dir, "args.txt");
+            // like real compact: success with an empty result
+            File.WriteAllText(path, win ? $"@echo %*> \"{args}\"\r\n@echo {{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}}\r\n"
+                : $"#!/bin/sh\necho \"$@\" > '{args}'\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}}'\n");
+            if (!win) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var claude = RuntimeAdapters.For(Runtime.Claude, [], T, path);
+            Assert.Equal(new CommandResult(true, "Compacted."), await claude.SendAsync(Cmd(" /compact "), default));
+            Assert.EndsWith("/compact", File.ReadAllText(args).Trim());
+            Assert.False((await claude.SendAsync(Cmd("hi"), default)).Ok); // an empty reply to a normal message is still a failure
+            Assert.DoesNotContain("/compact", File.ReadAllText(args)); // normal prompts stay on stdin
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public async Task Configured_exe_missing_fails_clearly()
     {
         var missing = Path.Combine(Path.GetTempPath(), "ig-nope-" + Guid.NewGuid().ToString("N"));

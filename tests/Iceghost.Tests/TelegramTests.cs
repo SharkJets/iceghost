@@ -90,6 +90,25 @@ public sealed class TelegramTests : IDisposable
     }
 
     [Fact]
+    public void Blocked_kind_reaches_store_and_message()
+    {
+        Directory.CreateDirectory(_dir);
+        var s = new IceStore(Path.Combine(_dir, "t.db"));
+        var (id, _) = s.CreateMachine("desk");
+        s.SetNotify(id, true, false);
+        s.ApplyReport(id, new("h", "linux", [Sess("s1", SessionState.Working)]), T);
+        var e = Assert.Single(s.ApplyReport(id, new("h", "linux", [Sess("s1", SessionState.NeedsInput) with { Blocked = "permission", LastAction = "Bash: rm -rf build" }]), T));
+        Assert.Equal("permission", s.ListSessions(T)[0].Blocked);
+        var text = Notifier(new Fake(_ => Ok())).Format(e);
+        Assert.StartsWith("🔐 Needs your permission: p · t", text);
+        Assert.Contains("Bash: rm -rf build", text);
+        s.ApplyReport(id, new("h", "linux", [Sess("s1", SessionState.Done) with { Blocked = "permission" }]), T);
+        Assert.Null(s.ListSessions(T)[0].Blocked); // only kept while NeedsInput
+        s.ApplyReport(id, new("h", "linux", [Sess("s1", SessionState.NeedsInput) with { Blocked = "<script>" }]), T);
+        Assert.Null(s.ListSessions(T)[0].Blocked); // unknown kinds dropped
+    }
+
+    [Fact]
     public async Task Sends_both_messages_to_the_bot_url()
     {
         var f = new Fake(_ => Ok());

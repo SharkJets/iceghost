@@ -138,7 +138,8 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
         var resolved = ResolveExecutable(exe);
         if (resolved is null) return new(false, NotFound());
         resolved = Prefer(resolved);
-        var o = await Exec(cmd.Cwd, resolved, Args(cmd.SessionId, cmd.Permission, cmd.AttachDir), cmd.Text, ct);
+        var (args, stdin) = Invocation(cmd);
+        var o = await Exec(cmd.Cwd, resolved, args, stdin, ct);
         if (o.Error is not null) return new(false, o.Error);
         var (code, stdout, stderr) = (o.Code, o.Out, o.Err);
 
@@ -152,12 +153,16 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
                 ? new(false, $"{name}: session not found")
                 : new(false, $"{name} exited with code {code}: {Redact(FailureMessage(stdout, stderr))}");
         }
-        try { return new(true, Parse(stdout)); }
+        try { return new(true, Parse(stdout, cmd)); }
         catch (Exception e) when (e is FormatException or System.Text.Json.JsonException)
         {
             return new(false, $"{name}: {e.Message}");
         }
     }
+
+    /// <summary>Arguments and stdin for a command: the prompt goes on stdin.</summary>
+    protected virtual (IReadOnlyList<string> Args, string Stdin) Invocation(RunnerCommand cmd) => (Args(cmd.SessionId, cmd.Permission, cmd.AttachDir), cmd.Text);
+    protected virtual string Parse(string stdout, RunnerCommand cmd) => Parse(stdout);
 
     /// <summary>Hook: swap the resolved path for a better one (e.g. the real binary behind a shim).</summary>
     protected virtual string Prefer(string resolved) => resolved;
@@ -248,6 +253,18 @@ public sealed class ClaudeAdapter(IReadOnlyList<string> extraArgs, TimeSpan time
          "--resume", sessionId];
     protected override IReadOnlyList<string> Args(string id, string? permission, string? attachDir) => BuildArguments(id, Extra, permission, attachDir);
     protected override string Parse(string o) => OutputParsers.Claude(o);
+
+    public const string Compact = "/compact";
+    /// <summary>Claude runs slash commands only from argv (on stdin they are plain text), so this one constant goes on the command line.</summary>
+    public static bool IsCompact(RunnerCommand cmd) => cmd.Text.Trim() == Compact;
+    protected override (IReadOnlyList<string> Args, string Stdin) Invocation(RunnerCommand cmd) =>
+        IsCompact(cmd) ? ([.. Args(cmd.SessionId, cmd.Permission, null), Compact], "") : base.Invocation(cmd);
+    protected override string Parse(string o, RunnerCommand cmd)
+    {
+        if (!IsCompact(cmd)) return Parse(o);
+        try { return Parse(o); }
+        catch (FormatException) when (!o.Contains("\"is_error\":true")) { return "Compacted."; } // compact prints no result
+    }
 }
 
 public sealed class CodexAdapter(IReadOnlyList<string> extraArgs, TimeSpan timeout, string exe = "codex")

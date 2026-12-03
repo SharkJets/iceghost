@@ -24,7 +24,10 @@ public sealed class TelegramNotifier(IConfiguration cfg, IHttpClientFactory http
     {
         var folder = e.Cwd.Split('/', '\\').LastOrDefault(p => p.Length > 0) ?? e.Cwd;
         var agent = e.Runtime switch { Runtime.Claude => "Claude Code", Runtime.Codex => "Codex", _ => "pi" };
-        var text = $"{(e.State == SessionState.NeedsInput ? "❓ Needs you" : "✅ Done")}: {folder}{(string.IsNullOrEmpty(e.Name) ? "" : " · " + e.Name)}\n{e.Machine} · {agent}\n\n{e.Reply}";
+        var head = e.State != SessionState.NeedsInput ? "✅ Done" : e.Blocked switch { "permission" => "🔐 Needs your permission", "question" => "❓ Has a question", _ => "❓ Needs you" };
+        // permission: what it wants to run says more than the reply before it
+        var body = e.Blocked == "permission" && !string.IsNullOrEmpty(e.LastAction) ? e.LastAction : e.Reply;
+        var text = $"{head}: {folder}{(string.IsNullOrEmpty(e.Name) ? "" : " · " + e.Name)}\n{e.Machine} · {agent}\n\n{body}";
         if (!string.IsNullOrEmpty(_url)) text += $"\n{_url}/#/s/{e.MachineId}/{Uri.EscapeDataString(e.SessionId)}";
         return text.Length > 4096 ? text[..4095] + "…" : text; // ponytail: a pathological title could cut the link; shrink the head if it ever happens
     }

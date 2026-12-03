@@ -227,6 +227,23 @@ public class TranscriptReaderTests
     }
 
     [Fact]
+    public void Context_size_from_usage()
+    {
+        var codex = CodexLines(true);
+        codex.Add("""{"timestamp":"2026-10-25T10:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":39206,"cached_input_tokens":39040},"model_context_window":475000}}}""");
+        codex.Add("""{"timestamp":"2026-10-25T10:00:05Z","type":"event_msg","payload":{"type":"token_count","info":null}}""");
+        var c = TranscriptReader.Read(Runtime.Codex, codex)!;
+        Assert.Equal((39206, 475000, (int?)null), (c.ContextTokens, c.ContextWindow, c.CacheTtlMinutes)); // Codex cache lifetime unknown
+
+        static string Asst(int cacheRead, int oneHour) =>
+            """{"type":"assistant","sessionId":"s1","cwd":"/w","timestamp":"2026-10-25T10:00:02Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":4,"cache_creation_input_tokens":468,"cache_read_input_tokens":CR,"cache_creation":{"ephemeral_1h_input_tokens":OH}}}}""".Replace("CR", cacheRead.ToString()).Replace("OH", oneHour.ToString());
+        var cl = TranscriptReader.Read(Runtime.Claude, [Asst(1000, 468), Asst(193492, 0)])!;
+        Assert.Equal((193964, (int?)null, (int?)60), (cl.ContextTokens, cl.ContextWindow, cl.CacheTtlMinutes)); // last turn's size; 1h cache seen
+        Assert.Equal(5, TranscriptReader.Read(Runtime.Claude, [Asst(1000, 0)])!.CacheTtlMinutes);
+        Assert.Null(TranscriptReader.Read(Runtime.Codex, CodexLines(true))!.ContextTokens);
+    }
+
+    [Fact]
     public void Codex_task_complete_ends_turn()
     {
         Assert.True(TranscriptReader.Read(Runtime.Codex, CodexLines(true))!.TurnEnded);

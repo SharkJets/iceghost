@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { ago, agent, commandLabel, enrollCommand, guessOs, isOffline, matches, parseVer, runnerOutdated, sessionLabel, shortOs, summary, splitAction } from './format'
+import { ago, agent, coldCache, commandLabel, contextLabel, tokens, enrollCommand, guessOs, isOffline, matches, parseVer, runnerOutdated, sessionLabel, shortOs, summary, splitAction } from './format'
 
 const now = new Date('2026-10-25T10:05:00Z')
 describe('ago', () => {
@@ -109,5 +109,26 @@ describe('versions', () => {
     expect(runnerOutdated('dev', 'v0.1.16')).toBe(false)
     expect(runnerOutdated('0.1.1', 'dev')).toBe(false)
     expect(runnerOutdated(null, 'dev')).toBe(false)
+  })
+})
+
+describe('context', () => {
+  const now = new Date('2026-12-03T12:00:00Z')
+  const at = (min: number) => new Date(now.getTime() - min * 60000).toISOString()
+  it('formats tokens', () => {
+    expect([tokens(950), tokens(194492), tokens(1_200_000)]).toEqual(['950', '194k', '1.2M'])
+  })
+  it('labels context, warns from 80%', () => {
+    expect(contextLabel({ lastActivity: at(0) })).toBeNull()
+    expect(contextLabel({ contextTokens: 194000, lastActivity: at(0) })).toEqual({ text: '194k tokens', warn: false })
+    expect(contextLabel({ contextTokens: 39000, contextWindow: 475000, lastActivity: at(0) })).toEqual({ text: '39k / 475k tokens (8%)', warn: false })
+    expect(contextLabel({ contextTokens: 400000, contextWindow: 475000, lastActivity: at(0) })!.warn).toBe(true)
+  })
+  it('warns about a cold cache only past the TTL and for big contexts', () => {
+    const r = { contextTokens: 194000, cacheTtlMinutes: 60, lastActivity: at(59) }
+    expect(coldCache(r, now)).toBeNull()
+    expect(coldCache({ ...r, lastActivity: at(180) }, now)).toBe('Cache expired (last turn 3h ago): the next message re-reads ~194k tokens at full price.')
+    expect(coldCache({ ...r, contextTokens: 5000, lastActivity: at(180) }, now)).toBeNull()
+    expect(coldCache({ ...r, cacheTtlMinutes: null, lastActivity: at(180) }, now)).toBeNull() // Codex: TTL unknown
   })
 })

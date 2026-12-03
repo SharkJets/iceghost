@@ -1,5 +1,5 @@
 import type { SessionRow } from './api'
-import { agent, sessionLabel } from './format'
+import { agent, sessionLabel, stateLabel } from './format'
 
 export const key = (r: SessionRow) => `${r.machineId}/${encodeURIComponent(r.sessionId)}`
 export const supported = () => typeof window !== 'undefined' && 'Notification' in window && isSecureContext
@@ -35,5 +35,5 @@ export function showTest() {
 }
 export function show(fire: SessionRow[]) {
   if (fire.length > 3) return open(`${fire.length} sessions need you`, { tag: 'ig-needs' }, '#/')
-  for (const r of fire) open(sessionLabel(r), { body: `${r.machine} · ${agent(r.runtime).name} needs your input`, tag: key(r) }, `#/s/${key(r)}`)
+  for (const r of fire) open(sessionLabel(r), { body: `${r.machine} · ${agent(r.runtime).name}: ${r.blocked ? stateLabel(r).toLowerCase() + (r.blocked === 'permission' && r.lastAction ? `, ${r.lastAction}` : '') : 'needs your input'}`, tag: key(r) }, `#/s/${key(r)}`)
 }

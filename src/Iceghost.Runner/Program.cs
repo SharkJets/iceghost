@@ -2,6 +2,7 @@ using Iceghost.Contracts;
 using Iceghost.Runner.Cli;
 using Iceghost.Runner.Loop;
 using Iceghost.Runner.Adapters;
+using Iceghost.Runner.Hooks;
 using Iceghost.Runner.Scanning;
 
 namespace Iceghost.Runner;
@@ -10,6 +11,10 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        // called by the agent CLIs on every hooked event: stay fast and silent
+        if (args is ["hook", "claude" or "codex", ..])
+            return AgentHooks.Run(args[1] == "claude" ? Runtime.Claude : Runtime.Codex, Console.OpenStandardInput(),
+                ParseFlags(args.Skip(2)).GetValueOrDefault("--state-dir") ?? RunnerConfig.StateDir(), DateTimeOffset.UtcNow);
         if (args.Length == 0 || args[0] != "run")
         {
             Console.Error.WriteLine("usage: iceghost-runner run [--server URL --token TOKEN] [--state-dir PATH] [--headless [--foreground]]");
@@ -70,7 +75,14 @@ public static class Program
         }
         var attach = Path.Combine(dir, "attachments");
         try { foreach (var f in Directory.EnumerateFiles(attach).Where(f => File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddDays(-7))) File.Delete(f); } catch { } // best effort
-        var scanner = new SessionScanner(roots, TranscriptReader.Read);
+        // hooks follow this binary and state dir; "hooks": false in config.json takes them out again
+        var (claudeSettings, codexHooks) = AgentHooks.SettingsPaths();
+        var hookDir = flags.GetValueOrDefault("--state-dir");
+        foreach (var (rt, path) in new[] { ("claude", claudeSettings), ("codex", codexHooks) })
+            try { Console.WriteLine("hooks: " + AgentHooks.Edit(path, cfg.Hooks ? AgentHooks.Command(Environment.ProcessPath ?? "iceghost-runner", rt, hookDir) : null)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"hooks: {path}: not changed ({e.Message})"); }
+        AgentHooks.Prune(dir, DateTime.UtcNow.AddDays(-14));
+        var scanner = new SessionScanner(roots, TranscriptReader.Read, (rt, id) => AgentHooks.Read(dir, rt, id));
         var loop = new RunnerLoop(client, scanner.Scan,
             runtime => RuntimeAdapters.For(runtime, cfg.ExtraArgs.GetValueOrDefault(runtime) ?? Array.Empty<string>(), maxTurn, cfg.Exe?.GetValueOrDefault(runtime)),
             TimeProvider.System, Math.Max(1, cfg.MaxParallel), TimeSpan.FromMinutes(cfg.TimeoutMinutes), attach);

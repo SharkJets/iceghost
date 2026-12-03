@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api, Unauthorized, type SessionRow, type MachineRow } from './api'
-import { ago, agent, matches, runnerOutdated, sessionLabel, splitAction, stateOf, summary } from './format'
+import { ago, agent, coldCache, matches, runnerOutdated, sessionLabel, splitAction, stateLabel, stateOf, summary } from './format'
 import { guard } from './route'
 import { usePoll, ticker } from './useNow'
 import Icon from './Icon.vue'
@@ -100,7 +100,9 @@ const reply = guard(async (r: SessionRow) => {
             <p class="text-sm text-muted">{{ r.machine }} · {{ agent(r.runtime).name }} · {{ ago(r.lastActivity, now) }}<span v-if="offline(r.machineId)" class="ml-1 rounded bg-raised px-1 text-xs">offline</span></p>
             <p class="mt-1 break-all font-mono text-xs text-muted">{{ r.cwd }}</p>
           </div>
+          <p v-if="r.blocked" class="text-sm font-semibold text-needs">{{ stateLabel(r) }}</p>
           <blockquote v-if="r.lastAction" class="break-words border-l-2 border-needs pl-3 text-sm text-ink">{{ r.lastAction }}</blockquote>
+          <p v-if="coldCache(r, now)" class="text-xs text-stall">{{ coldCache(r, now) }}</p>
           <form class="space-y-2" @submit.prevent="reply(r)">
             <input v-model="drafts[key(r)]" type="text" :aria-label="`Reply to ${sessionLabel(r)}`" @input="sent[key(r)] = false" placeholder="Reply..." class="min-h-12 w-full rounded-lg border border-edge bg-panel px-3 text-ink placeholder:text-muted" />
             <div class="flex gap-2">

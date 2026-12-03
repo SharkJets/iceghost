@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { visibleCommands } from './outbox'
 import Icon from './Icon.vue'
 import { api, Unauthorized, type SessionDetail, type MachineRow } from './api'
-import { ago, agent, commandLabel, folder, isOffline, shortOs, stateOf } from './format'
+import { ago, agent, coldCache, commandLabel, contextLabel, folder, isOffline, shortOs, stateLabel, stateOf } from './format'
 import { usePoll, ticker } from './useNow'
 import { guard } from './route'
 import { prepareImage } from './image'
@@ -83,6 +83,15 @@ const saveName = guard(async () => {
   catch (e) { if (e instanceof Unauthorized) emit('unauth'); else err.value = e instanceof Error && !/^\d+$/.test(e.message) ? e.message : 'Rename failed (up to 100 chars)' }
 })
 
+const ctx = computed(() => d.value ? contextLabel(d.value.session) : null)
+const cold = computed(() => d.value ? coldCache(d.value.session, now.value) : null)
+// Claude only: headless `claude --resume ID /compact` compacts; Codex has no headless compact
+const compact = guard(async () => {
+  err.value = ''
+  try { await api(url + '/messages', 'POST', { text: '/compact' }); d.value = await api<SessionDetail>(url) }
+  catch (e) { if (e instanceof Unauthorized) emit('unauth'); else err.value = e instanceof Error && !/^\d+$/.test(e.message) ? e.message : 'Compact failed' }
+})
+
 const dismiss = guard(async (id: number) => {
   err.value = ''
   try { await api(`${url}/commands/${id}/dismiss`, 'POST'); d.value = await api<SessionDetail>(url) }
@@ -100,7 +109,7 @@ const dismiss = guard(async (id: number) => {
       <h1 v-else class="flex items-start gap-1 text-2xl font-bold leading-tight"><span class="min-w-0 break-words self-center">{{ d.session.name ?? d.session.title ?? folder(d.session.cwd) }}</span>
         <button type="button" class="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center text-link" title="Rename session" aria-label="Rename session" @click="edit"><Icon name="edit" /></button></h1>
       <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
-        <span class="inline-flex items-center gap-1.5 font-bold" :class="stateOf(d.session.state).text"><span aria-hidden="true" :class="stateOf(d.session.state).dot"></span>{{ stateOf(d.session.state).label }}</span>
+        <span class="inline-flex items-center gap-1.5 font-bold" :class="stateOf(d.session.state).text"><span aria-hidden="true" :class="stateOf(d.session.state).dot"></span>{{ stateLabel(d.session) }}</span>
         <span aria-hidden="true">·</span><span>{{ d.session.machine }}</span><span v-if="offline" class="rounded border border-edge px-1.5 text-xs text-stall">offline</span>
         <span aria-hidden="true">·</span><span>{{ agent(d.session.runtime).name }}</span>
         <span aria-hidden="true">·</span><span>active {{ ago(d.session.lastActivity, now) }}</span>
@@ -111,6 +120,7 @@ const dismiss = guard(async (id: number) => {
         <h2 id="h-conv" class="sr-only">Conversation, newest first</h2>
         <div class="sticky top-0 [@media(max-height:500px)]:static z-10 bg-night py-2">
           <p v-if="offline" role="status" class="mb-2 rounded bg-panel p-2 text-sm text-stall">This PC is offline (last seen {{ seen ? ago(seen, now) : 'never' }}). Messages can't be delivered.</p>
+          <p v-if="cold" role="status" class="mb-2 rounded bg-panel p-2 text-sm text-stall">{{ cold }}</p>
           <label for="msg" class="mb-2 block text-sm font-semibold">Message the agent</label>
           <textarea id="msg" ref="ta" v-model="text" rows="2" aria-describedby="msg-hint" class="w-full resize-y rounded-xl border border-edge bg-panel p-3 text-ink outline-none"
             @keydown.enter.ctrl.prevent="send" @keydown.enter.meta.prevent="send" @paste="onPaste"></textarea>
@@ -158,8 +168,11 @@ const dismiss = guard(async (id: number) => {
           <dt class="text-muted">Session ID</dt>
           <dd class="flex items-center gap-1"><span class="truncate font-mono text-xs" :title="d.session.sessionId">{{ d.session.sessionId }}</span>
             <button type="button" class="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center text-link" title="Copy session ID" aria-label="Copy session ID" @click="copy(d.session.sessionId)"><Icon name="copy" /></button></dd>
+          <template v-if="ctx"><dt class="text-muted">Context</dt>
+          <dd class="flex flex-wrap items-center gap-x-2" :class="ctx.warn ? 'text-stall' : ''">{{ ctx.text }}
+            <button v-if="d.session.runtime === 'claude'" type="button" class="inline-flex min-h-11 items-center px-1 font-semibold text-link disabled:opacity-50" :disabled="offline || d.session.pendingCommands > 0" title="Summarize the conversation so far to shrink the context (runs /compact)" @click="compact">Compact</button></dd></template>
           <dt class="text-muted">Status</dt>
-          <dd class="inline-flex items-center gap-1.5" :class="stateOf(d.session.state).text"><span aria-hidden="true" :class="stateOf(d.session.state).dot"></span>{{ stateOf(d.session.state).label }}</dd>
+          <dd class="inline-flex items-center gap-1.5" :class="stateOf(d.session.state).text"><span aria-hidden="true" :class="stateOf(d.session.state).dot"></span>{{ stateLabel(d.session) }}</dd>
         </dl>
       </aside>
     </div>

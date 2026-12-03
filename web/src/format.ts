@@ -85,6 +85,9 @@ export const states: Record<string, { label: string; hint: string; icon: string;
   done: { label: 'Done', hint: 'Recently completed sessions', icon: 'check', text: 'text-ok', dot: 'h-2.5 w-2.5 rounded-full border-2 border-ok' },
 }
 export const stateOf = (s: string) => states[s] ?? { ...states.done, label: s, hint: '' }
+/** "Needs your permission" / "Has a question" when the runner knows why it waits, else the plain state label. */
+export const stateLabel = (r: { state: string; blocked?: string | null }) =>
+  r.state !== 'needsInput' ? stateOf(r.state).label : r.blocked === 'permission' ? 'Needs your permission' : r.blocked === 'question' ? 'Has a question' : stateOf(r.state).label
 
 type Row = { name?: string | null; title: string | null; cwd: string; machine: string; runtime: string; state: string }
 export const matches = (r: Row, q: string) => {
@@ -98,3 +101,22 @@ export const summary = (rows: { state: string }[]) => {
 }
 
 export const sessionLabel = (r: { name?: string | null; title?: string | null; cwd: string }) => r.name ? r.name : r.title ? `${folder(r.cwd)} · ${r.title}` : folder(r.cwd)
+
+/** 194000 -> "194k", 1200000 -> "1.2M". */
+export const tokens = (n: number) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
+
+type Ctx = { contextTokens?: number | null; contextWindow?: number | null; cacheTtlMinutes?: number | null; lastActivity: string }
+/** "194k tokens", or "39k / 475k tokens (8%)" when the window is known; warn from 80% full. */
+export function contextLabel(r: Ctx): { text: string; warn: boolean } | null {
+  if (!r.contextTokens) return null
+  if (!r.contextWindow) return { text: `${tokens(r.contextTokens)} tokens`, warn: false }
+  const pct = Math.round(100 * r.contextTokens / r.contextWindow)
+  return { text: `${tokens(r.contextTokens)} / ${tokens(r.contextWindow)} tokens (${pct}%)`, warn: pct >= 80 }
+}
+
+/** Warning when the prompt cache has expired and the context is big enough to matter (20k+ tokens). */
+export function coldCache(r: Ctx, now: Date): string | null {
+  if (!r.contextTokens || !r.cacheTtlMinutes || r.contextTokens < 20000) return null
+  if (now.getTime() - new Date(r.lastActivity).getTime() <= r.cacheTtlMinutes * 60000) return null
+  return `Cache expired (last turn ${ago(r.lastActivity, now)}): the next message re-reads ~${tokens(r.contextTokens)} tokens at full price.`
+}

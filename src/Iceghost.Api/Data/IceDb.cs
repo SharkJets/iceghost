@@ -27,6 +27,10 @@ public sealed class SessionEntity
     public DateTimeOffset LastActivity { get; set; }
     public string TailJson { get; set; } = "[]";
     public string? LastAction { get; set; }
+    public string? Blocked { get; set; } // permission|question while NeedsInput
+    public int? ContextTokens { get; set; }
+    public int? ContextWindow { get; set; }
+    public int? CacheTtlMinutes { get; set; }
 }
 
 public sealed class SessionNameEntity

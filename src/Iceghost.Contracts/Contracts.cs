@@ -11,11 +11,20 @@ public sealed record SessionSnapshot(Runtime Runtime, string SessionId, string C
     /// <summary>Permission mode the user chose for the session (null = default).</summary>
     public string? Permission { get; init; }
     public string? LastAction { get; init; }
+    public int? ContextTokens { get; init; }
+    public int? ContextWindow { get; init; }
+    public int? CacheTtlMinutes { get; init; }
 }
 public sealed record SessionReport(Runtime Runtime, string SessionId, string Cwd, string? Title, SessionState State, DateTimeOffset LastActivity, IReadOnlyList<TranscriptEntry> Tail)
 {
     public string? Permission { get; init; }
     public string? LastAction { get; init; }
+    /// <summary>Why a NeedsInput session waits: "permission" | "question" | null (unknown). Old runners omit it.</summary>
+    public string? Blocked { get; init; }
+    /// <summary>Tokens the model read on the last turn (the context size); window when the transcript says (Codex); prompt-cache lifetime when known (Claude: 5 or 60).</summary>
+    public int? ContextTokens { get; init; }
+    public int? ContextWindow { get; init; }
+    public int? CacheTtlMinutes { get; init; }
 }
 public sealed record RunnerReport(string Hostname, string Os, IReadOnlyList<SessionReport>? Sessions) // null = heartbeat, no change
 {

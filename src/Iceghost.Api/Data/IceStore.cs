@@ -6,12 +6,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Iceghost.Api.Data;
 
-public sealed record SessionRow(long MachineId, string Machine, Runtime Runtime, string SessionId, string Cwd, string? Title, SessionState State, DateTimeOffset LastActivity, int PendingCommands, string? LastAction = null, string? Name = null);
+public sealed record SessionRow(long MachineId, string Machine, Runtime Runtime, string SessionId, string Cwd, string? Title, SessionState State, DateTimeOffset LastActivity, int PendingCommands, string? LastAction = null, string? Name = null, string? Blocked = null, int? ContextTokens = null, int? ContextWindow = null, int? CacheTtlMinutes = null);
 public sealed record CommandRow(long Id, string Text, string Status, string? Output, DateTimeOffset CreatedAt, DateTimeOffset? StartedAt = null, DateTimeOffset? HeartbeatAt = null, bool HasImage = false);
 public sealed record SessionDetail(SessionRow Session, IReadOnlyList<TranscriptEntry> Tail, IReadOnlyList<CommandRow> Commands);
 public sealed record MachineRow(long Id, string Name, string? Hostname, string? Os, DateTimeOffset? LastSeen, string? RunnerVersion = null, bool NotifyNeedsInput = false, bool NotifyDone = false);
 /// <summary>A session changed into a state the machine's Telegram flags ask about. Reply = first 300 chars of the last assistant text.</summary>
-public sealed record SessionEvent(long MachineId, string Machine, Runtime Runtime, string SessionId, string Cwd, string? Name, SessionState State, string Reply);
+public sealed record SessionEvent(long MachineId, string Machine, Runtime Runtime, string SessionId, string Cwd, string? Name, SessionState State, string Reply, string? Blocked = null, string? LastAction = null);
 public sealed class MachineOfflineException(string message) : Exception(message);
 
 public sealed class IceStore
@@ -32,6 +32,9 @@ public sealed class IceStore
             if (!cols.Contains(col)) db.Database.ExecuteSqlRaw($"ALTER TABLE Commands ADD COLUMN {col} {type} NULL");
         if (!db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('Sessions')").ToList().Contains("LastAction"))
             db.Database.ExecuteSqlRaw("ALTER TABLE Sessions ADD COLUMN LastAction TEXT NULL");
+        var scols = db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('Sessions')").ToList();
+        foreach (var (col, type) in new[] { ("Blocked", "TEXT"), ("ContextTokens", "INTEGER"), ("ContextWindow", "INTEGER"), ("CacheTtlMinutes", "INTEGER") })
+            if (!scols.Contains(col)) db.Database.ExecuteSqlRaw($"ALTER TABLE Sessions ADD COLUMN {col} {type} NULL");
         if (!db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('Machines')").ToList().Contains("RunnerVersion"))
             db.Database.ExecuteSqlRaw("ALTER TABLE Machines ADD COLUMN RunnerVersion TEXT NULL");
         var mcols = db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('Machines')").ToList();
@@ -95,13 +98,14 @@ public sealed class IceStore
                 var names = db.SessionNames.Where(n => n.MachineId == machineId).ToDictionary(n => n.SessionId, n => n.Name);
                 events.AddRange(Transitions(old, fresh, m.NotifyNeedsInput, m.NotifyDone).Select(s => new SessionEvent(
                     machineId, m.Name, s.Runtime, s.SessionId, s.Cwd, names.GetValueOrDefault(s.SessionId) ?? s.Title, s.State,
-                    Cap(s.Tail?.LastOrDefault(t => t.Role == "assistant")?.Text, 300) ?? "")));
+                    Cap(s.Tail?.LastOrDefault(t => t.Role == "assistant")?.Text, 300) ?? "", Kind(s), Cap(s.LastAction))));
             }
             foreach (var s in fresh)
                 db.Sessions.Add(new SessionEntity
                 {
                     MachineId = machineId, SessionId = s.SessionId, Runtime = s.Runtime, Cwd = s.Cwd, Title = s.Title,
-                    State = s.State, LastActivity = s.LastActivity, LastAction = Cap(s.LastAction),
+                    State = s.State, LastActivity = s.LastActivity, LastAction = Cap(s.LastAction), Blocked = Kind(s),
+                    ContextTokens = Pos(s.ContextTokens), ContextWindow = Pos(s.ContextWindow), CacheTtlMinutes = Pos(s.CacheTtlMinutes),
                     TailJson = JsonSerializer.Serialize(s.Tail, IceJson.Options),
                 });
         }
@@ -109,10 +113,14 @@ public sealed class IceStore
         return events;
     }
 
+    static string? Kind(SessionReport s) => s.State == SessionState.NeedsInput && s.Blocked is "permission" or "question" ? s.Blocked : null;
+
+    static int? Pos(int? n) => n > 0 ? n : null;
+
     static string? Cap(string? a, int n = 140) => a is not null && a.Length > n ? a[..(n - 1)] + "…" : a;
 
     static SessionRow ToRow(SessionEntity s, string machine, int pending, string? name) =>
-        new(s.MachineId, machine, s.Runtime, s.SessionId, s.Cwd, s.Title, s.State, s.LastActivity, pending, Cap(s.LastAction), name);
+        new(s.MachineId, machine, s.Runtime, s.SessionId, s.Cwd, s.Title, s.State, s.LastActivity, pending, Cap(s.LastAction), name, s.Blocked, s.ContextTokens, s.ContextWindow, s.CacheTtlMinutes);
 
     public IReadOnlyList<SessionRow> ListSessions(DateTimeOffset now)
     {

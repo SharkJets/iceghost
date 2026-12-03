@@ -19,7 +19,8 @@ public static class TranscriptReader
     sealed class Acc
     {
         public string? LastAction, Id, Cwd, Title, FirstUser, ModeLine, CliMode, CodexMode;
-        public bool HasModeLine;
+        public bool HasModeLine, Ttl1h;
+        public int? Context, Window;
         public DateTimeOffset Last = DateTimeOffset.MinValue;
         public bool Ended;
         public readonly HashSet<string> Pending = [];
@@ -66,6 +67,9 @@ public static class TranscriptReader
             a.Last, a.Ended, a.Pending.Count > 0, Capped(a.Tail))
         {
             LastAction = a.LastAction,
+            ContextTokens = a.Context,
+            ContextWindow = a.Window,
+            CacheTtlMinutes = runtime == Runtime.Claude && a.Context is not null ? a.Ttl1h ? 60 : 5 : null,
             Permission = runtime switch
             {
                 Runtime.Claude => (a.HasModeLine ? a.ModeLine : a.CliMode) is { } m && m != "default" ? m : null,
@@ -88,6 +92,13 @@ public static class TranscriptReader
         if (Flag(r, "isMeta") || Flag(r, "isCompactSummary")) return;
         var at = Stamp(r, a);
         if (!r.TryGetProperty("message", out var m) || m.ValueKind != JsonValueKind.Object) return;
+        if (type == "assistant" && m.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
+        {
+            // context the model just read = fresh input + cache written + cache read
+            var n = Int(u, "input_tokens") + Int(u, "cache_creation_input_tokens") + Int(u, "cache_read_input_tokens");
+            if (n > 0) a.Context = n;
+            if (u.TryGetProperty("cache_creation", out var cc) && Int(cc, "ephemeral_1h_input_tokens") > 0) a.Ttl1h = true;
+        }
         var content = m.TryGetProperty("content", out var c) ? c : default;
         if (content.ValueKind == JsonValueKind.String) Text(type, content.GetString(), at, a);
         else if (content.ValueKind == JsonValueKind.Array)
@@ -145,6 +156,11 @@ public static class TranscriptReader
                         a.Add("assistant", "error: " + msg, at);
                 }
                 else if (et == "task_started") a.Ended = false;
+                else if (et == "token_count" && p.TryGetProperty("info", out var info) && info.ValueKind == JsonValueKind.Object)
+                {
+                    if (info.TryGetProperty("last_token_usage", out var lu) && Int(lu, "input_tokens") is > 0 and var n) a.Context = n; // includes cached
+                    if (Int(info, "model_context_window") is > 0 and var w) a.Window = w;
+                }
                 break;
             case "response_item":
                 switch (Str(p, "type"))
@@ -202,7 +218,7 @@ public static class TranscriptReader
     static readonly string[] InputKeys = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt"];
 
     /// <summary>"Tool: main input" (or the tool name alone); null without a name.</summary>
-    static string? ToolAction(string? name, JsonElement input, params string[]? keys)
+    internal static string? ToolAction(string? name, JsonElement input, params string[]? keys)
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
         foreach (var k in keys is { Length: > 0 } ? keys : InputKeys)
@@ -229,6 +245,9 @@ public static class TranscriptReader
         if (at > a.Last) a.Last = at;
         return at;
     }
+
+    static int Int(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) && i > 0 ? i : 0;
 
     static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

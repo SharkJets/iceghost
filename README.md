@@ -8,7 +8,7 @@ You start a long agent session on a PC and walk away. It finishes, or it stops t
 - **Send a message.** Type into the web app, PWA or desktop app; the session continues on its own machine.
 - **Resume.** A session that stopped, hung or lost its process to a reboot is resumed headlessly by the same message.
 
-There is no hook or plugin in the agent CLIs. A small runner on each PC reads the transcript files the CLIs already write.
+A small runner on each PC reads the transcript files the CLIs already write. Hooks it installs for Claude Code and Codex make their state exact.
 
 [![Watch the 2-minute IceGhost demo on YouTube](docs/images/demo-video.png)](https://youtu.be/xbVnO8AEsHw)
 
@@ -35,7 +35,7 @@ flowchart LR
 2. You send a message in the UI. The server queues it as a command for that machine.
 3. The runner long-polls for commands, runs the CLI headlessly in the session's working directory, posts the reply, then rescans and reports again. Commands run one at a time.
 
-The prompt goes to the CLI on stdin, never on the command line. These are the exact commands (`EXTRA` is your `extraArgs` for that runtime, `ID` the session id):
+The prompt goes to the CLI on stdin, never on the command line (the one exception is the constant `/compact`, see Context and cache). These are the exact commands (`EXTRA` is your `extraArgs` for that runtime, `ID` the session id):
 
 | CLI | Command |
 |---|---|
@@ -54,15 +54,34 @@ The runner classifies each session from the tail of its transcript:
 | State | Rule |
 |---|---|
 | `working` | The turn has not ended and the last write was under 10 minutes ago (a pending tool call counts as working for its first 2 minutes). |
-| `needsInput` | The turn ended and the last assistant message ends with `?`; or a tool call has been pending for 2 minutes up to 12 hours (usually a permission prompt). |
+| `needsInput` | The turn ended and the last assistant message ends with `?`; or a tool call has been pending for 2 minutes up to 12 hours (usually a permission prompt). With hooks: at once when the agent asks for permission or asks a question, shown as **Needs your permission** or **Has a question**. |
 | `done` | The turn ended and the last assistant message does not end with `?`. |
 | `stalled` | The turn has not ended and nothing was written for more than 10 minutes; or a tool call has been pending for 12 hours or more. Hung, killed or rebooted all look the same, and the remedy is the same: send a message to resume. |
 
 While the runner executes a command for a session, that session shows `working`.
 
+### Hooks (Claude Code, Codex)
+
+The runner installs these at every start; there is nothing to run. It adds one command hook for `SessionStart`, `PermissionRequest` and `PreToolUse` (only `AskUserQuestion|request_user_input`) to `~/.claude/settings.json` and `~/.codex/hooks.json` (`CLAUDE_CONFIG_DIR` / `CODEX_HOME` respected), next to any hooks already there. A file is only written when something changed (first start, or the binary or `--state-dir` moved); the first write keeps a `.iceghost.bak` copy. It skips an agent whose folder does not exist and leaves a file it cannot parse alone. The startup log shows what it did. Codex may ask you to trust the new hooks once. To opt out, set `"hooks": false` in `config.json`: the next start removes them.
+
+Each hook writes a small status file under the state dir `hooks/` and prints nothing. The runner then knows:
+
+- a session is waiting on a permission prompt or a question right away, with what it wants to run or the question itself;
+- a tool call pending for a long time is a running tool, not a prompt: it shows `working`, and `stalled` after 1 hour.
+
+A hook event counts until the transcript moves past it. Sessions started before the runner first installed the hooks use the rules above until they are resumed. An approved tool that runs for a long time keeps showing **Needs your permission** until it finishes.
+
+## Context and cache
+
+Each session shows how much context its last turn read, from the usage the CLIs write into their transcripts: Claude Code as a token count (its transcripts do not name the window), Codex as tokens of its window with a percentage, in the warning colour from 80%. pi shows nothing.
+
+Every message resumes the whole conversation. Within the prompt-cache lifetime that context is a cheap cache read; after it, all of it is processed again at full price. For Claude the transcript says which lifetime applies (5 minutes or 1 hour), and once it has passed on a session of 20k tokens or more, the reply box warns: `Cache expired (last turn 3h ago): the next message re-reads ~194k tokens at full price.` Codex does not record its cache lifetime, so it gets no warning.
+
+**Compact** (Claude Code only, in Session info) asks the session to summarize itself, so later messages re-read less. The runner passes `/compact` on the command line, the one prompt that does not go through stdin, because headless Claude only runs slash commands from there. Compacting a cold session re-reads it once more; after that each message is cheaper. Codex has no headless compact (`codex exec resume` takes `/compact` as an ordinary prompt), so there is no button.
+
 ## Limits
 
-- States are heuristics read from the transcript, not from the process. A question that does not end in `?` shows as `done`; a slow tool call shows as `needsInput` after 2 minutes.
+- Without hooks, states are heuristics read from the transcript, not from the process. A question that does not end in `?` shows as `done`; a slow tool call shows as `needsInput` after 2 minutes. Hooks fix the second (see Hooks); the first stays (the agent ends its turn either way).
 - A Codex turn that ends with an error is shown as an assistant entry `error: ...`, and the session is `done`.
 - Iceghost never kills a process. If a TUI is hung, resume the session from Iceghost (both append to the same transcript) and close the old TUI yourself.
 - Headless Claude may block on a tool permission prompt. Pass a permission flag through `extraArgs` (see Enroll a machine), for example `--permission-mode acceptEdits`.
@@ -175,7 +194,7 @@ State dir: `%LOCALAPPDATA%\Iceghost Runner` on Windows, `~/Library/Application S
 }
 ```
 
-`extraArgs` are inserted before the session flag; `roots` replace a CLI's default roots (see Where sessions are found); `exe` pins a CLI to an absolute path (no PATH search; the file must exist). Edit the file and restart the runner to apply.
+`extraArgs` are inserted before the session flag; `hooks` (default `true`) installs the state hooks (see Hooks); `roots` replace a CLI's default roots (see Where sessions are found); `exe` pins a CLI to an absolute path (no PATH search; the file must exist). Edit the file and restart the runner to apply.
 
 ## Run at startup
 
@@ -325,6 +344,7 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request: the .NET te
 - **Login works on localhost but not elsewhere:** the cookie is Secure; serve over HTTPS, or set `ICEGHOST_DEV=1` for local http only.
 - **`thread-store conflict ... already has an active writer` (Codex):** Codex keeps a task running in its background daemon after you leave the TUI, and `codex exec resume` cannot open a thread that is still held. When the runner can launch `codex.exe` directly (it looks for it next to the npm `.cmd` shim), it falls back to `codex queue` and the message runs after the current turn. With only the shim it reports that the session is busy instead. If it persists, close the session in Codex (or the Codex app) and send again.
 - **Headless Claude does nothing useful:** it is probably waiting on a permission; add a flag in `extraArgs`.
+- **Hooks installed but states still guessed:** only sessions started or resumed after the runner installed the hooks report (see the `hooks:` lines in its log). Check the state dir `hooks/` for files; for Codex, check that the hooks are trusted.
 
 ## License
 

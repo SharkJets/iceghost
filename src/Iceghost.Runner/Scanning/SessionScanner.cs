@@ -56,7 +56,7 @@ public sealed record ScanRoots(IReadOnlyList<string> Claude, IReadOnlyList<strin
         p == "~" ? home : p.StartsWith("~/") || p.StartsWith("~\\") ? Path.Combine(home, p[2..]) : p;
 }
 
-public sealed class SessionScanner(ScanRoots roots, Func<Runtime, IReadOnlyList<string>, SessionSnapshot?> read)
+public sealed class SessionScanner(ScanRoots roots, Func<Runtime, IReadOnlyList<string>, SessionSnapshot?> read, Func<Runtime, string, Hooks.HookStatus?>? hooks = null)
 {
     const int MaxFiles = 50;
     static readonly TimeSpan MaxAge = TimeSpan.FromDays(14);
@@ -99,7 +99,16 @@ public sealed class SessionScanner(ScanRoots roots, Func<Runtime, IReadOnlyList<
                     cache[f.Path] = c;
                 }
                 if (c.Snap is { } s)
-                    reports.Add(new(s.Runtime, s.SessionId, s.Cwd, s.Title, StateClassifier.Classify(s, now), s.LastActivity, s.Tail) { Permission = s.Permission, LastAction = s.LastAction });
+                {
+                    var hook = hooks?.Invoke(s.Runtime, s.SessionId);
+                    var (state, blocked) = StateClassifier.Classify(s, now, hook);
+                    reports.Add(new(s.Runtime, s.SessionId, s.Cwd, s.Title, state, s.LastActivity, s.Tail)
+                    {
+                        Permission = s.Permission, Blocked = blocked,
+                        ContextTokens = s.ContextTokens, ContextWindow = s.ContextWindow, CacheTtlMinutes = s.CacheTtlMinutes,
+                        LastAction = blocked is not null && blocked == hook?.Kind && hook.Detail is { } d ? d : s.LastAction, // what it asks, not the tool name
+                    });
+                }
             }
             catch (IOException) { } // ponytail: file vanished or unreadable, skipped until next scan
             catch (UnauthorizedAccessException) { }
