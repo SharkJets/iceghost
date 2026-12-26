@@ -161,11 +161,11 @@ public class UiEndpointsTests
     }
 
     [Fact]
-    public async Task Message_20001_400()
+    public async Task Message_over_100000_400()
     {
         using var f = Make();
         var (c, _) = await LoggedIn(f);
-        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/sessions/1/s1/messages", new { text = new string('a', 20001) })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/sessions/1/s1/messages", new { text = new string('a', 100_001) })).StatusCode);
     }
 
     [Fact]

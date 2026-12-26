@@ -67,7 +67,7 @@ const send = guard(async () => {
   err.value = ''
   sending.value = true
   try { await api(url + '/messages', 'POST', { text: t, image: img.value?.data, imageType: img.value?.type }); text.value = ''; clearImg(); d.value = await api<SessionDetail>(url); window.scrollTo({ top: 0, behavior: 'smooth' }); ta.value?.focus() }
-  catch (e) { if (e instanceof Unauthorized) emit('unauth'); else err.value = e instanceof Error && !/^\d+$/.test(e.message) ? e.message : 'Send failed (text up to 20000 chars)' }
+  catch (e) { if (e instanceof Unauthorized) emit('unauth'); else err.value = e instanceof Error && !/^\d+$/.test(e.message) ? e.message : 'Send failed (text up to 100000 chars)' }
   finally { sending.value = false }
 })
 

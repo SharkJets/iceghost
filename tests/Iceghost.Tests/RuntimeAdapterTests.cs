@@ -397,6 +397,13 @@ public sealed class RuntimeAdapterTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Theory]
+    [InlineData(CodexAdapter.MaxQueueText, true, CodexAdapter.Step.Queue)]
+    [InlineData(CodexAdapter.MaxQueueText + 1, true, CodexAdapter.Step.TooLong)]
+    [InlineData(CodexAdapter.MaxQueueText + 1, false, CodexAdapter.Step.Busy)]
+    public void Codex_busy_long_message_is_not_queued(int length, bool native, CodexAdapter.Step want) =>
+        Assert.Equal(want, CodexAdapter.NextStep(true, "thread-store conflict", native, length));
+
     [Fact]
     public async Task Codex_busy_session_is_queued_or_reported()
     {

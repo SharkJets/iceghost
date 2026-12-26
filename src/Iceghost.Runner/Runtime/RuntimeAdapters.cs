@@ -281,9 +281,10 @@ public sealed class CodexAdapter(IReadOnlyList<string> extraArgs, TimeSpan timeo
 
     public const string BusyMessage = "Codex is still running this session in the background (another Codex window or the Codex app). Close it, or wait for it to finish, then send again.";
     public const string QueuedMessage = "Codex is still busy with this session in the background, so your message was queued. It runs after the current turn; the reply will appear in the conversation.";
-    const int MaxQueueText = 16_000; // command-line length ceiling on Windows is ~32k
+    public const string TooLongMessage = "Codex is still busy with this session in the background, and messages over 16000 characters cannot be queued. Shorten it, or wait for Codex to finish, then send again.";
+    public const int MaxQueueText = 16_000; // command-line length ceiling on Windows is ~32k
 
-    public enum Step { Done, Queue, Busy }
+    public enum Step { Done, Queue, Busy, TooLong }
 
     /// <summary>codex keeps tasks alive in a shared app-server daemon; exec resume then fails with a thread-store conflict.</summary>
     public static bool IsBusy(string text) =>
@@ -291,8 +292,8 @@ public sealed class CodexAdapter(IReadOnlyList<string> extraArgs, TimeSpan timeo
         || text.Contains("thread-store conflict", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The prompt goes on the command line for queue, so only a directly-launched exe (no cmd.exe) may do it.</summary>
-    public static Step NextStep(bool failed, string output, bool native) =>
-        !failed || !IsBusy(output) ? Step.Done : native ? Step.Queue : Step.Busy;
+    public static Step NextStep(bool failed, string output, bool native, int length = 0) =>
+        !failed || !IsBusy(output) ? Step.Done : !native ? Step.Busy : length > MaxQueueText ? Step.TooLong : Step.Queue;
 
     // --message=<text> (not a separate arg) so text starting with '-' is not read as a flag.
     // No sandbox flag: codex queue rejects --sandbox; the queued turn runs under the live thread's sandbox.
@@ -313,11 +314,11 @@ public sealed class CodexAdapter(IReadOnlyList<string> extraArgs, TimeSpan timeo
 
     protected override async Task<CommandResult?> OnFailure(RunnerCommand cmd, string resolved, string stdout, string stderr, CancellationToken ct)
     {
-        switch (NextStep(true, stdout + "\n" + stderr, !IsShim(resolved)))
+        switch (NextStep(true, stdout + "\n" + stderr, !IsShim(resolved), cmd.Text.Length))
         {
             case Step.Busy: return new(false, BusyMessage);
+            case Step.TooLong: return new(false, TooLongMessage);
             case Step.Queue:
-                if (cmd.Text.Length > MaxQueueText) return new(false, BusyMessage);
                 var q = await Exec(cmd.Cwd, resolved, BuildQueueArguments(cmd.SessionId, cmd.Text), "", ct);
                 return q.Code == 0 ? new(true, QueuedMessage) : new(false, $"codex queue failed: {Redact(Tail(q.Err.Trim().Length > 0 ? q.Err : q.Out))}");
             default: return null;

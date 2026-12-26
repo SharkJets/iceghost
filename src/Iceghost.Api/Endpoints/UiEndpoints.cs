@@ -74,7 +74,7 @@ public static class UiEndpoints
         api.MapPost("/sessions/{machineId:long}/{sessionId}/messages", (IceStore s, long machineId, string sessionId, MessageBody? body) =>
         {
             var text = body?.Text ?? "";
-            if (text.Length > 20000) return Results.BadRequest();
+            if (text.Length > 100_000) return Results.BadRequest();
             byte[]? img = null;
             if (body?.Image is { } b64)
             {

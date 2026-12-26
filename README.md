@@ -309,7 +309,7 @@ Only state changes notify; a session first seen already in that state, and a res
 - A runner report only ever changes its own machine's sessions. A PC enrolled twice leaves its old machine entry behind; delete that entry on the Machines page to drop its sessions.
 - Auth cookie `ig_auth`: HttpOnly, Secure (unless `ICEGHOST_DEV=1`), SameSite Lax, 30 days sliding. Changing `ICEGHOST_ADMIN_PASSWORD` and restarting signs out every session; logout only signs out the current browser.
 - CSRF: on top of SameSite, non-GET requests to `/api` are rejected with 403 when `Sec-Fetch-Site` is present and is not `same-origin` or `none`.
-- The prompt is written to the CLI's stdin, so it never appears in process listings. The session id must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Messages are 1 to 20000 characters. CLI error output sent back is redacted for bearer tokens and keys.
+- The prompt is written to the CLI's stdin, so it never appears in process listings. The session id must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Messages are 1 to 100000 characters (16000 when Codex is busy and the message has to go through `codex queue`). CLI error output sent back is redacted for bearer tokens and keys.
 - Never commit `.env` (it is gitignored) or a real `config.json`.
 
 ## Development

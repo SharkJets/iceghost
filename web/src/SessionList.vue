@@ -52,7 +52,7 @@ const reply = guard(async (r: SessionRow) => {
   if (!t) return
   errs.value[k] = ''; sent.value[k] = false; sending.value[k] = true
   try { await api(`/api/sessions/${k}/messages`, 'POST', { text: t }); drafts.value[k] = ''; sent.value[k] = true }
-  catch (e) { if (e instanceof Unauthorized) emit('unauth'); else errs.value[k] = e instanceof Error && !/^\d+$/.test(e.message) ? e.message : 'Send failed (text up to 20000 chars)' }
+  catch (e) { if (e instanceof Unauthorized) emit('unauth'); else errs.value[k] = e instanceof Error && !/^\d+$/.test(e.message) ? e.message : 'Send failed (text up to 100000 chars)' }
   finally { sending.value[k] = false }
 })
 </script>
