@@ -7,6 +7,9 @@ it('malformed hash falls back to list', () => {
 it('parses session route', () => {
   expect(parseRoute('#/s/3/abc')).toEqual({ name: 'session', machineId: 3, sessionId: 'abc' })
 })
+it('parses new-session route', () => {
+  expect(parseRoute('#/new')).toEqual({ name: 'new' })
+})
 it('guard ignores calls while pending', async () => {
   let n = 0
   const g = guard(async () => { n++; await new Promise(r => setTimeout(r, 5)) })

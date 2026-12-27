@@ -111,7 +111,7 @@ public sealed class IceStoreTests : IDisposable
     }
 
     [Fact]
-    public void Fresh_take_fails_held_commands()
+    public void Fresh_take_requeues_waiting_and_fails_running()
     {
         var s = Store(); var (a, _) = s.CreateMachine("a"); var (b, _) = s.CreateMachine("b");
         s.ApplyReport(a, Full(Sess("s1")), T); s.ApplyReport(b, Full(Sess("s1")), T);
@@ -119,9 +119,9 @@ public sealed class IceStoreTests : IDisposable
         s.TakeCommands(a, T); s.TakeCommands(b, T);
         s.Heartbeat(a, 2, T); // 2 running, 1 delivered
         s.Enqueue(a, "s1", "three", T);
-        Assert.Equal([new RunnerCommand(4, Runtime.Claude, "s1", "C:\\p", "three")], s.TakeCommands(a, T, fresh: true));
+        Assert.Equal(["one", "three"], s.TakeCommands(a, T, fresh: true).Select(c => c.Text)); // "one" had not begun: runs again; "two" had
         var cmds = s.GetSession(a, "s1", T)!.Commands;
-        Assert.Equal([("failed", "runner restarted before finishing"), ("failed", "runner restarted before finishing"), ("delivered", null)], cmds.Take(3).Select(c => (c.Status, c.Output)));
+        Assert.Equal([("delivered", null), ("failed", "runner restarted before finishing"), ("delivered", null)], cmds.Take(3).Select(c => (c.Status, c.Output)));
         Assert.Equal("delivered", s.GetSession(b, "s1", T)!.Commands[0].Status);
     }
 
@@ -464,5 +464,122 @@ public sealed class IceStoreTests : IDisposable
         s2.ApplyReport(id, Full(Sess("s1")), T);
         s2.Enqueue(id, "s1", "hi", T, Png, "image/png");
         Assert.NotNull(Assert.Single(s2.TakeCommands(id, T)).Image);
+    }
+
+    static readonly PermissionAsk Ask = new("ask1", "Bash", "command: ls");
+
+    (IceStore S, long Id) Started(params Runtime[] agents)
+    {
+        var s = Store(); var (id, _) = s.CreateMachine("d");
+        s.ApplyReport(id, Full(Sess("s1")) with { Agents = agents }, T);
+        return (s, id);
+    }
+
+    [Fact]
+    public void Held_commands_do_not_expire()
+    {
+        var (s, id) = Started();
+        s.Enqueue(id, "s1", "running", T); s.Enqueue(id, "s1", "waiting", T); s.TakeCommands(id, T);
+        s.TakeCommands(id, T.AddHours(5), held: [2]);
+        Assert.Equal(["failed", "delivered"], s.GetSession(id, "s1", T.AddHours(7))!.Commands.Select(c => c.Status));
+    }
+
+    [Fact]
+    public void Failed_command_can_be_dismissed_once()
+    {
+        var (s, id) = Started();
+        s.Enqueue(id, "s1", "hi", T); s.TakeCommands(id, T); s.Complete(id, 1, new(false, "boom"), T);
+        Assert.True(s.GetSession(id, "s1", T)!.Commands[0].KeepFailed);
+        Assert.True(s.Dismiss(id, "s1", 1));
+        Assert.False(s.Dismiss(id, "s1", 1));
+    }
+
+    [Fact]
+    public void Start_is_visible_until_reported_and_follows_the_agents_own_id()
+    {
+        var (s, id) = Started(Runtime.Codex);
+        var sid = s.StartSession(id, Runtime.Codex, "C:\\p", "build it\nplease", "read-only", T)!;
+        var row = s.ListSessions(T).Single(r => r.SessionId == sid);
+        Assert.Equal((true, "build it", SessionState.Working), (row.Starting, row.Title, row.State));
+        Assert.True(s.GetSession(id, sid, T)!.Session.Starting);
+        var cmd = Assert.Single(s.TakeCommands(id, T));
+        Assert.Equal((CommandKind.Start, "read-only", sid), (cmd.Kind, cmd.Permission, cmd.SessionId));
+        s.Heartbeat(id, cmd.Id, T, "real");
+        Assert.Equal("real", s.GetSession(id, sid, T)!.Session.SessionId); // old link
+        s.ApplyReport(id, Full(Sess("s1"), Sess("real")) with { Agents = [Runtime.Codex] }, T);
+        Assert.Equal(["real", "s1"], s.ListSessions(T).Select(r => r.SessionId).Order());
+        Assert.False(s.GetSession(id, sid, T)!.Session.Starting);
+        Assert.Single(s.GetSession(id, "real", T)!.Commands);
+    }
+
+    [Fact]
+    public void Failed_start_stays_until_dismissed()
+    {
+        var (s, id) = Started(Runtime.Claude);
+        var sid = s.StartSession(id, Runtime.Claude, "C:\\p", "x", null, T)!;
+        s.TakeCommands(id, T); s.Complete(id, 1, new(false, "not logged in"), T);
+        Assert.Equal(SessionState.Stalled, s.GetSession(id, sid, T.AddDays(1))!.Session.State);
+        Assert.True(s.Dismiss(id, sid, 1));
+        Assert.Null(s.GetSession(id, sid, T));
+        Assert.Single(s.ListSessions(T));
+    }
+
+    [Fact]
+    public void Start_refused_when_not_possible()
+    {
+        var (s, id) = Started(Runtime.Claude);
+        Assert.Throws<RefusedException>(() => s.StartSession(id, Runtime.Codex, "C:\\p", "x", null, T));
+        Assert.Throws<RefusedException>(() => s.StartSession(id, Runtime.Claude, "C:\\Windows", "x", null, T));
+        Assert.Throws<RefusedException>(() => s.StartSession(id, Runtime.Claude, "C:\\p", "x", "bypassPermissions", T));
+        Assert.Throws<MachineOfflineException>(() => s.StartSession(id, Runtime.Claude, "C:\\p", "x", null, T.AddHours(1)));
+        Assert.Null(s.StartSession(99, Runtime.Claude, "C:\\p", "x", null, T));
+        s.ApplyReport(id, Full(Sess("s1")), T); // old runner
+        Assert.Throws<RefusedException>(() => s.StartSession(id, Runtime.Claude, "C:\\p", "x", null, T));
+    }
+
+    [Fact]
+    public void Answer_only_the_prompt_that_is_showing_and_only_once()
+    {
+        var s = Store(); var (id, _) = s.CreateMachine("d");
+        s.ApplyReport(id, Full(Sess("s1") with { State = SessionState.NeedsInput, Blocked = "permission", Ask = Ask }), T);
+        Assert.Throws<RefusedException>(() => s.Answer(id, "s1", "other", true, T));
+        Assert.False(s.Answer(id, "zz", "ask1", true, T));
+        Assert.True(s.Answer(id, "s1", "ask1", true, T));
+        Assert.Throws<RefusedException>(() => s.Answer(id, "s1", "ask1", false, T));
+        var d = s.GetSession(id, "s1", T)!;
+        Assert.Equal((Ask, "allow", 0, 0), (d.Session.Ask, d.Session.Answered, d.Session.PendingCommands, d.Commands.Count));
+        var c = Assert.Single(s.TakeCommands(id, T));
+        Assert.Equal((CommandKind.Answer, "ask1", "allow"), (c.Kind, c.AskId, c.Text));
+        s.Complete(id, c.Id, new(false, "gone"), T);
+        Assert.True(s.Answer(id, "s1", "ask1", false, T)); // it did not arrive: may be tried again
+        s.ApplyReport(id, Full(Sess("s1") with { State = SessionState.NeedsInput, Blocked = "permission", Ask = Ask with { Id = "ask2", Cut = true } }), T);
+        Assert.Throws<RefusedException>(() => s.Answer(id, "s1", "ask2", true, T)); // never allow what could not be shown
+        Assert.True(s.Answer(id, "s1", "ask2", false, T));
+    }
+
+    [Fact]
+    public void Database_from_the_previous_version_is_upgraded_in_place()
+    {
+        var path = Path.Combine(Directory.CreateTempSubdirectory("igup").FullName, "x.db");
+        var s = new IceStore(path); var (id, token) = s.CreateMachine("d");
+        s.ApplyReport(id, Full(Sess("s1")), T);
+        s.Enqueue(id, "s1", "old", T); s.TakeCommands(id, T); s.Complete(id, 1, new(false, "boom"), T);
+        using (var c = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}"))
+        {
+            c.Open();
+            foreach (var col in new[] { "Commands.Kind", "Commands.AskId", "Commands.Permission", "Commands.StartId", "Commands.KeepFailed", "Sessions.AskJson", "Machines.Agents" })
+            {
+                using var q = c.CreateCommand();
+                q.CommandText = $"ALTER TABLE {col.Split('.')[0]} DROP COLUMN {col.Split('.')[1]}";
+                q.ExecuteNonQuery();
+            }
+        }
+        s = new IceStore(path);
+        Assert.Equal(id, s.Authenticate(token));
+        var old = Assert.Single(s.GetSession(id, "s1", T)!.Commands);
+        Assert.Equal(("old", "failed", false), (old.Text, old.Status, old.KeepFailed)); // long-past failures don't all come back
+        s.ApplyReport(id, Full(Sess("s1")) with { Agents = [Runtime.Claude] }, T);
+        Assert.NotNull(s.StartSession(id, Runtime.Claude, "C:\\p", "x", null, T));
+        Assert.Equal(CommandKind.Start, Assert.Single(s.TakeCommands(id, T)).Kind);
     }
 }

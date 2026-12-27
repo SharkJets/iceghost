@@ -14,7 +14,7 @@ public static class Program
         // called by the agent CLIs on every hooked event: stay fast and silent
         if (args is ["hook", "claude" or "codex", ..])
             return AgentHooks.Run(args[1] == "claude" ? Runtime.Claude : Runtime.Codex, Console.OpenStandardInput(),
-                ParseFlags(args.Skip(2)).GetValueOrDefault("--state-dir") ?? RunnerConfig.StateDir(), DateTimeOffset.UtcNow);
+                ParseFlags(args.Skip(2)).GetValueOrDefault("--state-dir") ?? RunnerConfig.StateDir(), DateTimeOffset.UtcNow, Console.Out);
         if (args.Length == 0 || args[0] != "run")
         {
             Console.Error.WriteLine("usage: iceghost-runner run [--server URL --token TOKEN [--allow-http]] [--state-dir PATH] [--headless [--foreground]]");
@@ -72,11 +72,13 @@ public static class Program
         foreach (var rt in new[] { Runtime.Claude, Runtime.Codex, Runtime.Pi })
             foreach (var r in roots.For(rt))
                 Console.WriteLine($"{rt}: {r}{(Directory.Exists(r) ? "" : " (missing)")}");
+        var agents = new List<Runtime>();
         foreach (var rt in new[] { Runtime.Claude, Runtime.Codex, Runtime.Pi })
         {
             var key = rt.ToString().ToLowerInvariant();
             var o = cfg.Exe?.GetValueOrDefault(rt);
             var shown = o ?? ProcessAdapter.ResolveExecutable(key);
+            if (o is null ? shown is not null : Path.IsPathRooted(o) && File.Exists(o)) agents.Add(rt);
             Console.WriteLine($"{key}: {shown ?? "not found"}{(o is not null && !(Path.IsPathRooted(o) && File.Exists(o)) ? " (missing)" : "")}");
         }
         var attach = Path.Combine(dir, "attachments");
@@ -91,7 +93,8 @@ public static class Program
         var scanner = new SessionScanner(roots, TranscriptReader.Read, (rt, id) => AgentHooks.Read(dir, rt, id));
         var loop = new RunnerLoop(client, scanner.Scan,
             runtime => RuntimeAdapters.For(runtime, cfg.ExtraArgs.GetValueOrDefault(runtime) ?? Array.Empty<string>(), maxTurn, cfg.Exe?.GetValueOrDefault(runtime)),
-            TimeProvider.System, Math.Max(1, cfg.MaxParallel), TimeSpan.FromMinutes(cfg.TimeoutMinutes), attach);
+            TimeProvider.System, Math.Max(1, cfg.MaxParallel), TimeSpan.FromMinutes(cfg.TimeoutMinutes), attach, agents,
+            (id, allow) => AgentHooks.Answer(dir, id, allow), on => AgentHooks.SetAnswers(dir, on));
 
         using var cts = new CancellationTokenSource();
         try
@@ -118,6 +121,7 @@ public static class Program
             Console.Error.WriteLine("token rejected: re-enroll this machine");
             return 3;
         }
+        finally { AgentHooks.SetAnswers(dir, false); } // waiting hooks stop: nobody can answer now
     }
 
     // --token wins over the ICEGHOST_TOKEN env value (empty env counts as unset).

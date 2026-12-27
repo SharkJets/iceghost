@@ -20,8 +20,11 @@ export type SessionRow = {
   machineId: number; machine: string; runtime: string; sessionId: string; cwd: string
   title: string | null; state: string; lastActivity: string; pendingCommands: number; lastAction?: string | null; name?: string | null; blocked?: string | null
   contextTokens?: number | null; contextWindow?: number | null; cacheTtlMinutes?: number | null
+  ask?: Ask | null; answered?: string | null; starting?: boolean
 }
+/** A permission prompt a hook on the machine is holding open for us. cut: too long to show, so it can only be denied here. */
+export type Ask = { id: string; tool: string; detail: string; cut: boolean }
 export type Entry = { role: string; text: string; at: string }
-export type CommandRow = { id: number; text: string; status: string; output: string | null; createdAt: string; startedAt?: string | null; heartbeatAt?: string | null; hasImage?: boolean }
+export type CommandRow = { id: number; text: string; status: string; output: string | null; createdAt: string; startedAt?: string | null; heartbeatAt?: string | null; hasImage?: boolean; keepFailed?: boolean }
 export type SessionDetail = { session: SessionRow; tail: Entry[]; commands: CommandRow[] }
-export type MachineRow = { id: number; name: string; hostname: string | null; os: string | null; lastSeen: string | null; runnerVersion?: string | null; notifyNeedsInput?: boolean; notifyDone?: boolean }
+export type MachineRow = { id: number; name: string; hostname: string | null; os: string | null; lastSeen: string | null; runnerVersion?: string | null; notifyNeedsInput?: boolean; notifyDone?: boolean; agents?: string[] | null }

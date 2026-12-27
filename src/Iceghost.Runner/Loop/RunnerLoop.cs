@@ -15,7 +15,10 @@ public sealed class RunnerLoop(
     TimeProvider time,
     int maxParallel = 4,
     TimeSpan? idleTimeout = null,
-    string? attachDir = null)
+    string? attachDir = null,
+    IReadOnlyList<Runtime>? agents = null,
+    Func<string, bool, bool>? answer = null,
+    Action<bool>? polled = null)
 {
     private static readonly TimeSpan ScanEvery = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan FullEvery = TimeSpan.FromMinutes(5);
@@ -31,6 +34,8 @@ public sealed class RunnerLoop(
     private readonly object _gate = new();
     private readonly Dictionary<(Runtime, string), Queue<RunnerCommand>> _queues = [];
     private readonly HashSet<(Runtime, string)> _running = [];
+    private readonly Dictionary<(Runtime, string), (Runtime, string)> _renamed = []; // id Codex gave a session -> the id it was started under
+    private readonly HashSet<long> _held = []; // taken from the server, not begun
     private readonly List<Task> _workers = [];
     private volatile UnauthorizedRunnerException? _fatal;
 
@@ -62,8 +67,13 @@ public sealed class RunnerLoop(
                 if (_fatal is not null) throw _fatal;
                 var started = time.GetUtcNow();
                 await ReportAsync(run);
-                foreach (var cmd in await client.PollAsync(run))
-                    Enqueue(cmd, run);
+                long[] held;
+                lock (_gate) held = [.. _held];
+                var cmds = await client.PollAsync(run, held);
+                polled?.Invoke(client.Answers);
+                foreach (var cmd in cmds)
+                    if (cmd.Kind == CommandKind.Answer) Answer(cmd, run); // the turn it unblocks is the one running: never queue it behind that
+                    else Enqueue(cmd, run);
                 backoff = TimeSpan.FromSeconds(1);
                 var wait = ScanEvery - (time.GetUtcNow() - started);
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, time, run);
@@ -71,13 +81,28 @@ public sealed class RunnerLoop(
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (OperationCanceledException) when (_fatal is not null) { throw _fatal; }
             catch (UnauthorizedRunnerException) { throw; }
-            catch (Exception)
+            catch (Exception e)
             {
+                Console.Error.WriteLine($"{time.GetUtcNow():u} retrying in {backoff.TotalSeconds:0} s: {e.Message}");
                 try { await Task.Delay(backoff, time, run); }
                 catch (OperationCanceledException) { if (_fatal is not null) throw _fatal; return; }
                 backoff = TimeSpan.FromSeconds(Math.Min(60, backoff.TotalSeconds * 2));
             }
         }
+    }
+
+    private void Answer(RunnerCommand cmd, CancellationToken ct)
+    {
+        var ok = false;
+        try { ok = cmd.Text is "allow" or "deny" && answer?.Invoke(cmd.AskId ?? "", cmd.Text == "allow") == true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine($"answer not delivered: {e.Message}"); }
+        lock (_gate)
+            _workers.Add(Task.Run(async () =>
+            {
+                try { await PostResultAsync(cmd.Id, new CommandResult(ok, ok ? "" : "this request is no longer waiting"), ct); }
+                catch (UnauthorizedRunnerException e) { _fatal = e; }
+                catch (Exception) { }
+            }));
     }
 
     // One FIFO per (runtime, session): a session never runs two commands at once, different sessions share maxParallel slots.
@@ -86,6 +111,8 @@ public sealed class RunnerLoop(
         var key = (cmd.Runtime, cmd.SessionId);
         lock (_gate)
         {
+            key = _renamed.GetValueOrDefault(key, key);
+            _held.Add(cmd.Id);
             if (_queues.TryGetValue(key, out var q)) { q.Enqueue(cmd); return; }
             _queues[key] = new Queue<RunnerCommand>([cmd]);
             _workers.RemoveAll(t => t.IsCompleted);
@@ -103,7 +130,12 @@ public sealed class RunnerLoop(
                 lock (_gate)
                 {
                     var q = _queues[key];
-                    if (q.Count == 0) { _queues.Remove(key); return; }
+                    if (q.Count == 0)
+                    {
+                        _queues.Remove(key);
+                        foreach (var r in _renamed.Where(r => r.Value == key).Select(r => r.Key).ToList()) _renamed.Remove(r);
+                        return;
+                    }
                     cmd = q.Dequeue();
                 }
                 await _slots.WaitAsync(ct);
@@ -111,7 +143,7 @@ public sealed class RunnerLoop(
                 catch (UnauthorizedRunnerException e) { _fatal = e; return; }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
                 catch (Exception) { } // result post failed: server expiry covers it, keep the queue moving
-                finally { _slots.Release(); }
+                finally { _slots.Release(); lock (_gate) _held.Remove(cmd.Id); }
             }
         }
         catch (OperationCanceledException) { } // shutdown while waiting for a slot
@@ -120,10 +152,18 @@ public sealed class RunnerLoop(
     private async Task ExecuteAsync(RunnerCommand cmd, CancellationToken ct)
     {
         // never trust server-sent Runtime/Cwd: only run for sessions this machine actually scanned
-        var known = scan(time.GetUtcNow()).FirstOrDefault(s => s.Runtime == cmd.Runtime && s.SessionId == cmd.SessionId);
-        if (known is null)
+        // a new session only starts in a folder that already has one, with a permission mode from the short list
+        var start = cmd.Kind == CommandKind.Start;
+        var sessions = scan(time.GetUtcNow());
+        var known = sessions.FirstOrDefault(s => s.Runtime == cmd.Runtime && s.SessionId == cmd.SessionId);
+        var problem = cmd.Kind is not (null or CommandKind.Start) ? "update the runner on this machine"
+            : !start ? known is null ? "unknown session on this machine" : null
+            : known is not null || !Guid.TryParse(cmd.SessionId, out _) ? "invalid id for a new session"
+            : !sessions.Any(s => s.Cwd == cmd.Cwd) ? "no session on this machine uses that folder"
+            : !StartModes.Ok(cmd.Runtime, cmd.Permission) ? "unsupported permission mode" : null;
+        if (problem is not null)
         {
-            await PostResultAsync(cmd.Id, new CommandResult(false, "unknown session on this machine"), ct);
+            await PostResultAsync(cmd.Id, new CommandResult(false, problem), ct);
             return;
         }
         // dismissed/expired while queued behind another command (or across a server restart): don't run it
@@ -136,7 +176,7 @@ public sealed class RunnerLoop(
             }
         }
         catch (Exception e) when (e is not UnauthorizedRunnerException && !ct.IsCancellationRequested) { } // server may be down: run anyway
-        cmd = cmd with { Runtime = known.Runtime, Cwd = known.Cwd, Permission = known.Permission, AttachDir = null }; // AttachDir is runner-local, never trusted from the server
+        cmd = start ? cmd with { AttachDir = null } : cmd with { Runtime = known!.Runtime, Cwd = known.Cwd, Permission = known.Permission, AttachDir = null }; // AttachDir is runner-local, never trusted from the server
         if (cmd.Image is not null)
         {
             string? fail = null;
@@ -171,9 +211,18 @@ public sealed class RunnerLoop(
             using var turn = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var idled = false;
             var gone = false;
-            var monitor = MonitorAsync(cmd, turn, () => idled = true, () => gone = true, ct);
+            string? renamed = null;
+            void Rename(string id)
+            {
+                if (renamed is not null || id == cmd.SessionId) return;
+                lock (_gate) { _renamed[(cmd.Runtime, id)] = key; _running.Add((cmd.Runtime, id)); }
+                renamed = id;
+                _ = Tell(); // now, not at the next beat: the UI is waiting on the old id
+            }
+            async Task Tell() { try { await client.HeartbeatAsync(cmd.Id, ct, renamed); } catch (Exception) { } } // the next beat repeats it
+            var monitor = MonitorAsync(cmd, () => renamed, turn, () => idled = true, () => gone = true, ct);
             CommandResult result;
-            try { result = await adapters(cmd.Runtime).SendAsync(cmd, turn.Token); }
+            try { result = start ? await adapters(cmd.Runtime).StartAsync(cmd, Rename, turn.Token) : await adapters(cmd.Runtime).SendAsync(cmd, turn.Token); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception e) { result = new CommandResult(false, e.Message); }
             turn.Cancel();
@@ -185,7 +234,7 @@ public sealed class RunnerLoop(
                 await PostResultAsync(cmd.Id, result, ct);
             }
         }
-        finally { lock (_gate) _running.Remove(key); }
+        finally { lock (_gate) { _running.Remove(key); _running.RemoveWhere(r => _renamed.TryGetValue(r, out var k) && k == key); } }
         _force = true;
         await ReportAsync(ct);
     }
@@ -208,14 +257,14 @@ public sealed class RunnerLoop(
     }
 
     // Heartbeat every 15 s while the adapter runs, cancel the turn when the transcript has gone quiet for _idle or the server dropped the command.
-    private async Task MonitorAsync(RunnerCommand cmd, CancellationTokenSource turn, Action onIdle, Action onGone, CancellationToken ct)
+    private async Task MonitorAsync(RunnerCommand cmd, Func<string?> renamed, CancellationTokenSource turn, Action onIdle, Action onGone, CancellationToken ct)
     {
         var started = time.GetUtcNow();
         try
         {
             while (true)
             {
-                try { if (!await client.HeartbeatAsync(cmd.Id, turn.Token)) { onGone(); turn.Cancel(); return; } }
+                try { if (!await client.HeartbeatAsync(cmd.Id, turn.Token, renamed())) { onGone(); turn.Cancel(); return; } }
                 catch (UnauthorizedRunnerException e) { _fatal = e; turn.Cancel(); return; }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -223,12 +272,15 @@ public sealed class RunnerLoop(
                 }
                 await Task.Delay(HeartbeatEvery, time, turn.Token);
                 var now = time.GetUtcNow();
-                var last = scan(now).FirstOrDefault(s => s.Runtime == cmd.Runtime && s.SessionId == cmd.SessionId)?.LastActivity ?? started;
+                SessionReport? session;
+                try { session = scan(now).FirstOrDefault(s => s.Runtime == cmd.Runtime && s.SessionId == (renamed() ?? cmd.SessionId)); }
+                catch (Exception e) { Console.Error.WriteLine($"scan failed: {e.Message}"); continue; } // must not take the turn, or its heartbeat, down
+                if (session?.Ask is not null) started = now; // waiting for the user is not idling
+                var last = session?.LastActivity ?? started;
                 if (now - (last > started ? last : started) >= _idle) { onIdle(); turn.Cancel(); return; }
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception) { } // a failed scan must not take the turn down
     }
 
     private async Task ReportAsync(CancellationToken ct)
@@ -241,14 +293,14 @@ public sealed class RunnerLoop(
             HashSet<(Runtime, string)> running;
             lock (_gate) running = [.. _running];
             if (running.Count > 0)
-                sessions = sessions.Select(s => running.Contains((s.Runtime, s.SessionId))
+                sessions = sessions.Select(s => s.Ask is null && running.Contains((s.Runtime, s.SessionId))
                     ? s with { State = SessionState.Working } : s).ToList();
             var sorted = sessions.OrderBy(s => s.Runtime).ThenBy(s => s.SessionId, StringComparer.Ordinal).ToList(); // scan order is by mtime: a write reorders
             var hash = Hash(sorted);
             var key = Hash(sorted.Select(s => s with { LastActivity = default, Tail = [], LastAction = null }).ToList()); // set, states, titles
             var full = running.Count > 0 || _force || key != _lastKey || now - _lastFull >= FullEvery
                 || (hash != _lastHash && now - _lastFull >= ActivityEvery);
-            await client.ReportAsync(new RunnerReport(Environment.MachineName, RuntimeInformation.OSDescription, full ? sessions : null) { RunnerVersion = RunnerInfo.Version }, ct);
+            await client.ReportAsync(new RunnerReport(Environment.MachineName, RuntimeInformation.OSDescription, full ? sessions : null) { RunnerVersion = RunnerInfo.Version, Agents = agents }, ct);
             if (running.Count > 0) { _lastHash = _lastKey = null; return; } // transient Working override: next report must be full
             if (full) { _lastHash = hash; _lastKey = key; _lastFull = now; }
             _force = false;
