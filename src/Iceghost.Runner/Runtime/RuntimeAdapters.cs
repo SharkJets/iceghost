@@ -9,6 +9,8 @@ namespace Iceghost.Runner.Adapters;
 public interface IRuntimeAdapter
 {
     Task<CommandResult> SendAsync(RunnerCommand cmd, CancellationToken ct);
+    /// <summary>First message of a new session. onSession gets the session id when the agent picks its own (Codex).</summary>
+    Task<CommandResult> StartAsync(RunnerCommand cmd, Action<string> onSession, CancellationToken ct) => SendAsync(cmd, ct);
 }
 
 public sealed class FakeRuntimeAdapter(Func<RunnerCommand, CommandResult> reply) : IRuntimeAdapter
@@ -102,7 +104,15 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
     protected abstract string Parse(string stdout);
     protected IReadOnlyList<string> Extra => extraArgs;
 
-    public async Task<CommandResult> SendAsync(RunnerCommand cmd, CancellationToken ct)
+    public Task<CommandResult> SendAsync(RunnerCommand cmd, CancellationToken ct) => SendAsync(cmd, null, ct);
+
+    public Task<CommandResult> StartAsync(RunnerCommand cmd, Action<string> onSession, CancellationToken ct) =>
+        SendAsync(cmd, line => { if (NewSessionId(line) is { } id && SessionIdRx.IsMatch(id)) onSession(id); }, ct);
+
+    /// <summary>The session id in one line of output, for an agent that picks its own.</summary>
+    protected virtual string? NewSessionId(string line) => null;
+
+    private async Task<CommandResult> SendAsync(RunnerCommand cmd, Action<string>? onLine, CancellationToken ct)
     {
         try
         {
@@ -112,7 +122,7 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
             cts.CancelAfter(timeout);
             try
             {
-                return await RunAsync(cmd, cts.Token);
+                return await RunAsync(cmd, onLine, cts.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -133,13 +143,13 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
         }
     }
 
-    private async Task<CommandResult> RunAsync(RunnerCommand cmd, CancellationToken ct)
+    private async Task<CommandResult> RunAsync(RunnerCommand cmd, Action<string>? onLine, CancellationToken ct)
     {
         var resolved = ResolveExecutable(exe);
         if (resolved is null) return new(false, NotFound());
         resolved = Prefer(resolved);
         var (args, stdin) = Invocation(cmd);
-        var o = await Exec(cmd.Cwd, resolved, args, stdin, ct);
+        var o = await Exec(cmd.Cwd, resolved, args, stdin, ct, onLine);
         if (o.Error is not null) return new(false, o.Error);
         var (code, stdout, stderr) = (o.Code, o.Out, o.Err);
 
@@ -161,7 +171,8 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
     }
 
     /// <summary>Arguments and stdin for a command: the prompt goes on stdin.</summary>
-    protected virtual (IReadOnlyList<string> Args, string Stdin) Invocation(RunnerCommand cmd) => (Args(cmd.SessionId, cmd.Permission, cmd.AttachDir), cmd.Text);
+    protected virtual (IReadOnlyList<string> Args, string Stdin) Invocation(RunnerCommand cmd) => (cmd.Kind == CommandKind.Start ? StartArgs(cmd) : Args(cmd.SessionId, cmd.Permission, cmd.AttachDir), cmd.Text);
+    protected abstract IReadOnlyList<string> StartArgs(RunnerCommand cmd);
     protected virtual string Parse(string stdout, RunnerCommand cmd) => Parse(stdout);
 
     /// <summary>Hook: swap the resolved path for a better one (e.g. the real binary behind a shim).</summary>
@@ -177,7 +188,7 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
     protected sealed record Outcome(int Code, string Out, string Err, string? Error = null);
 
     /// <summary>Runs one process with the prompt on stdin. Shims go through cmd.exe (args checked for metacharacters), everything else uses ArgumentList.</summary>
-    protected async Task<Outcome> Exec(string cwd, string resolved, IReadOnlyList<string> args, string stdin, CancellationToken ct)
+    protected async Task<Outcome> Exec(string cwd, string resolved, IReadOnlyList<string> args, string stdin, CancellationToken ct, Action<string>? onLine = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -193,6 +204,7 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
         };
         if (Path.IsPathRooted(resolved) && Path.GetDirectoryName(resolved) is { Length: > 0 } exeDir)
             psi.Environment["PATH"] = ChildPath(exeDir, psi.Environment.TryGetValue("PATH", out var cur) ? cur : null);
+        psi.Environment[Hooks.AgentHooks.TurnVar] = "1"; // our permission hook may wait for a remote answer
         if (IsShim(resolved))
         {
             if (extraArgs.Any(HasShellMeta)) return new(0, "", "", "extra args contain shell metacharacters");
@@ -209,7 +221,7 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
         using var p = new Process { StartInfo = psi };
         p.Start();
         using var kill = ct.Register(() => { try { p.Kill(true); } catch (InvalidOperationException) { } });
-        var outTask = ReadBounded(p.StandardOutput, ct);
+        var outTask = ReadBounded(p.StandardOutput, ct, onLine);
         var errTask = ReadBounded(p.StandardError, ct);
         try { await p.StandardInput.WriteAsync(stdin.AsMemory(), ct); p.StandardInput.Close(); }
         catch (IOException) { } // process exited early; its exit code explains why
@@ -230,13 +242,19 @@ public abstract class ProcessAdapter(string name, string exe, IReadOnlyList<stri
         return s.Length > 500 ? s[..500] : s;
     }
 
-    private static async Task<string> ReadBounded(StreamReader r, CancellationToken ct)
+    private static async Task<string> ReadBounded(StreamReader r, CancellationToken ct, Action<string>? onLine = null)
     {
         var sb = new StringBuilder();
         var buf = new char[8192];
-        int n;
+        int n, line = 0;
         while ((n = await r.ReadAsync(buf.AsMemory(), ct)) > 0)
+        {
             if (sb.Length < CaptureLimit) sb.Append(buf, 0, Math.Min(n, CaptureLimit - sb.Length));
+            if (onLine is null || Array.IndexOf(buf, '\n', 0, n) < 0) continue;
+            var text = sb.ToString(line, sb.Length - line);
+            for (int i; (i = text.IndexOf('\n')) >= 0; text = text[(i + 1)..], line += i + 1) onLine(text[..i]);
+            if (line > 64 * 1024) onLine = null; // the id comes first
+        }
         return sb.ToString();
     }
 }
@@ -246,17 +264,19 @@ public sealed class ClaudeAdapter(IReadOnlyList<string> extraArgs, TimeSpan time
 {
     static readonly string[] Modes = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
     public IReadOnlyList<string> BuildArguments(string sessionId, IReadOnlyList<string> extra, string? permission = null, string? attachDir = null) =>
+        [.. Common(extra, permission, attachDir), "--resume", sessionId];
+    static IEnumerable<string> Common(IReadOnlyList<string> extra, string? permission, string? attachDir) =>
         ["--print", "--output-format", "json", .. extra,
          .. permission is not null && Array.IndexOf(Modes, permission) >= 0 && !extra.Contains("--permission-mode")
              ? new[] { "--permission-mode", permission } : [],
-         .. attachDir is not null && !HasShellMeta(attachDir) ? new[] { "--add-dir", attachDir } : [],
-         "--resume", sessionId];
+         .. attachDir is not null && !HasShellMeta(attachDir) ? new[] { "--add-dir", attachDir } : []];
+    protected override IReadOnlyList<string> StartArgs(RunnerCommand cmd) => [.. Common(Extra, cmd.Permission, cmd.AttachDir), "--session-id", cmd.SessionId];
     protected override IReadOnlyList<string> Args(string id, string? permission, string? attachDir) => BuildArguments(id, Extra, permission, attachDir);
     protected override string Parse(string o) => OutputParsers.Claude(o);
 
     public const string Compact = "/compact";
     /// <summary>Claude runs slash commands only from argv (on stdin they are plain text), so this one constant goes on the command line.</summary>
-    public static bool IsCompact(RunnerCommand cmd) => cmd.Text.Trim() == Compact;
+    public static bool IsCompact(RunnerCommand cmd) => cmd.Kind is null && cmd.Text.Trim() == Compact;
     protected override (IReadOnlyList<string> Args, string Stdin) Invocation(RunnerCommand cmd) =>
         IsCompact(cmd) ? ([.. Args(cmd.SessionId, cmd.Permission, null), Compact], "") : base.Invocation(cmd);
     protected override string Parse(string o, RunnerCommand cmd)
@@ -274,8 +294,15 @@ public sealed class CodexAdapter(IReadOnlyList<string> extraArgs, TimeSpan timeo
     // unquoted: not valid TOML so codex takes it as a raw string; avoids quotes on the cmd.exe path
     public IReadOnlyList<string> BuildArguments(string sessionId, IReadOnlyList<string> extra, string? permission = null) =>
         ["exec", "resume", "--json", "--skip-git-repo-check", .. extra,
-         .. permission is not null && Array.IndexOf(Modes, permission) >= 0 ? new[] { "-c", "sandbox_mode=" + permission } : [],
-         sessionId, "-"];
+         .. Sandbox(permission), sessionId, "-"];
+    static string[] Sandbox(string? permission) => permission is not null && Array.IndexOf(Modes, permission) >= 0 ? ["-c", "sandbox_mode=" + permission] : [];
+    protected override IReadOnlyList<string> StartArgs(RunnerCommand cmd) => ["exec", "--json", "--skip-git-repo-check", .. Extra, .. Sandbox(cmd.Permission), "-"];
+    protected override string? NewSessionId(string line)
+    {
+        if (!line.Contains("\"thread.started\"")) return null;
+        try { using var d = System.Text.Json.JsonDocument.Parse(line); return d.RootElement.TryGetProperty("thread_id", out var t) ? t.GetString() : null; }
+        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException) { return null; }
+    }
     protected override IReadOnlyList<string> Args(string id, string? permission, string? attachDir) => BuildArguments(id, Extra, permission);
     protected override string Parse(string o) => OutputParsers.Codex(o);
 
@@ -361,5 +388,6 @@ public sealed class PiAdapter(IReadOnlyList<string> extraArgs, TimeSpan timeout,
     public IReadOnlyList<string> BuildArguments(string sessionId, IReadOnlyList<string> extra) =>
         ["--mode", "json", "--print", "--no-extensions", .. extra, "--session-id", sessionId];
     protected override IReadOnlyList<string> Args(string id, string? permission, string? attachDir) => BuildArguments(id, Extra);
+    protected override IReadOnlyList<string> StartArgs(RunnerCommand cmd) => BuildArguments(cmd.SessionId, Extra); // --session-id creates it when missing
     protected override string Parse(string o) => OutputParsers.Pi(o);
 }

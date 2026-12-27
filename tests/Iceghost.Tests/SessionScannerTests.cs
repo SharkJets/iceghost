@@ -187,4 +187,19 @@ public class ScanRootsEnvTests : IDisposable
             (rt, _) => new SessionSnapshot(rt, Guid.NewGuid().ToString(), "c", null, DateTimeOffset.UtcNow, true, false, []));
         Assert.Equal(2, sc.Scan(DateTimeOffset.UtcNow).Count);
     }
+
+    [Fact]
+    public void Scans_from_many_turns_at_once_do_not_break_the_cache()
+    {
+        var root = Directory.CreateTempSubdirectory("igscan").FullName;
+        try
+        {
+            for (var i = 0; i < 40; i++) File.WriteAllText(Path.Combine(root, $"{i}.jsonl"), "{}");
+            int busy = 0, most = 0;
+            var s = new SessionScanner(new ScanRoots(root, "none1", "none2"), (_, _) => { most = Math.Max(most, Interlocked.Increment(ref busy)); Thread.Sleep(1); Interlocked.Decrement(ref busy); return null; });
+            Parallel.For(0, 8, _ => s.Scan(DateTimeOffset.UtcNow));
+            Assert.Equal(1, most);
+        }
+        finally { Directory.Delete(root, true); }
+    }
 }

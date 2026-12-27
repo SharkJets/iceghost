@@ -19,10 +19,15 @@ public sealed class ServerClient(HttpClient http, string token)
 
     private bool _fresh = true; // first poll tells the server we hold nothing
 
-    public async Task<IReadOnlyList<RunnerCommand>> PollAsync(CancellationToken ct)
+    /// <summary>The server can send answers to permission prompts (older ones cannot).</summary>
+    public bool Answers { get; private set; }
+
+    /// <summary>held: commands taken earlier that still wait their turn here.</summary>
+    public async Task<IReadOnlyList<RunnerCommand>> PollAsync(CancellationToken ct, IReadOnlyCollection<long>? held = null)
     {
-        using var res = await SendAsync(HttpMethod.Get, "api/runner/commands?waitSeconds=25" + (_fresh ? "&fresh=true" : ""), null, ct);
+        using var res = await SendAsync(HttpMethod.Get, "api/runner/commands?waitSeconds=25" + (_fresh ? "&fresh=true" : "") + (held is { Count: > 0 } ? "&held=" + string.Join(',', held) : ""), null, ct);
         _fresh = false;
+        Answers = res.Headers.Contains("X-Iceghost-Answers");
         return await res.Content.ReadFromJsonAsync<RunnerCommand[]>(IceJson.Options, ct) ?? [];
     }
 
@@ -32,9 +37,9 @@ public sealed class ServerClient(HttpClient http, string token)
     }
 
     /// <summary>False when the server no longer tracks the command (404: dismissed or expired).</summary>
-    public async Task<bool> HeartbeatAsync(long id, CancellationToken ct)
+    public async Task<bool> HeartbeatAsync(long id, CancellationToken ct, string? sessionId = null)
     {
-        try { using var _ = await SendAsync(HttpMethod.Post, $"api/runner/commands/{id}/heartbeat", null, ct); return true; }
+        try { using var _ = await SendAsync(HttpMethod.Post, $"api/runner/commands/{id}/heartbeat" + (sessionId is null ? "" : "?sessionId=" + Uri.EscapeDataString(sessionId)), null, ct); return true; }
         catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound) { return false; }
     }
 

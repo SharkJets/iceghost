@@ -99,4 +99,95 @@ public class AgentHooksTests : IDisposable
         Assert.Contains("not changed", AgentHooks.Edit(p, "x hook claude"));
         Assert.Equal("{ // comment\n}", File.ReadAllText(p));
     }
+
+    const string Perm = """{"hook_event_name":"PermissionRequest","session_id":"s1","tool_name":"Bash","tool_input":{"command":"ls"},"transcript_path":"TP"}""";
+    static string? Attended(string k) => k == "CLAUDE_CODE_SESSION_ATTENDED" ? "1" : null;
+    Task<string> Hook(string json, Func<string, string?>? env = null, Runtime rt = Runtime.Claude) => Task.Run(() =>
+    {
+        var o = new StringWriter();
+        Assert.Equal(0, AgentHooks.Run(rt, new MemoryStream(Encoding.UTF8.GetBytes(json)), dir, DateTimeOffset.UtcNow, o, env ?? Attended));
+        return o.ToString();
+    });
+    async Task<PermissionAsk> Shown(string? not = null)
+    {
+        for (var i = 0; i < 300; i++) { if (AgentHooks.Read(dir, Runtime.Claude, "s1")?.Ask is { } a && a.Id != not) return a; await Task.Delay(50); }
+        throw new Xunit.Sdk.XunitException("no ask");
+    }
+
+    [Theory]
+    [InlineData(true, "allow")]
+    [InlineData(false, "deny")]
+    public async Task Waiting_hook_passes_on_the_answer(bool allow, string behavior)
+    {
+        AgentHooks.SetAnswers(dir, true);
+        var run = Hook(Perm);
+        var ask = await Shown();
+        Assert.Equal(("Bash", "command: ls", false), (ask.Tool, ask.Detail, ask.Cut));
+        Assert.False(AgentHooks.Answer(dir, "nope", true));
+        Assert.True(AgentHooks.Answer(dir, ask.Id, allow));
+        var o = JsonNode.Parse(await run.WaitAsync(TimeSpan.FromSeconds(10)))!["hookSpecificOutput"]!;
+        Assert.Equal(("PermissionRequest", behavior), ((string?)o["hookEventName"], (string?)o["decision"]!["behavior"]));
+        Assert.Equal("live", AgentHooks.Read(dir, Runtime.Claude, "s1")!.Kind);
+        Assert.False(AgentHooks.Answer(dir, ask.Id, true)); // over
+    }
+
+    [Fact]
+    public async Task Hook_does_not_wait_when_nobody_can_answer()
+    {
+        var t = TimeSpan.FromSeconds(5);
+        Assert.Equal("", await Hook(Perm).WaitAsync(t)); // no runner polling
+        AgentHooks.SetAnswers(dir, true);
+        Assert.Equal("", await Hook(Perm, k => k == "CLAUDE_CODE_ENTRYPOINT" ? "cli" : k == "CLAUDE_CODE_SESSION_ATTENDED" ? "0" : null).WaitAsync(t)); // a script's claude -p
+        Assert.Equal("", await Hook(Perm, rt: Runtime.Codex).WaitAsync(t)); // would freeze its prompt
+        Assert.Equal("permission", AgentHooks.Read(dir, Runtime.Codex, "s1")!.Kind);
+        AgentHooks.SetAnswers(dir, false);
+        Assert.Equal("", await Hook(Perm, k => k == AgentHooks.TurnVar ? "1" : null).WaitAsync(t));
+    }
+
+    [Fact]
+    public async Task Hook_stops_when_answered_at_the_pc()
+    {
+        AgentHooks.SetAnswers(dir, true);
+        var tp = Path.Combine(dir, "t.jsonl");
+        string Use(string id) => $$$"""{"type":"assistant","message":{"content":[{"type":"tool_use","id":"{{{id}}}","name":"Bash","input":{"command":"ls"}}]}}""" + "\n";
+        string Result(string id) => $$$"""{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"{{{id}}}","content":"x"}]}}""" + "\n";
+        File.WriteAllText(tp, Use("old") + Result("old"));
+        var run = Hook(Perm.Replace("TP", tp.Replace('\\', '/')));
+        await Shown();
+        File.AppendAllText(tp, Use("new") + Result("other"));
+        await Task.Delay(2500);
+        Assert.False(run.IsCompleted); // an identical earlier call and someone else's result don't count
+        File.AppendAllText(tp, Result("new"));
+        Assert.Equal("", await run.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Null(AgentHooks.Read(dir, Runtime.Claude, "s1")!.Ask);
+    }
+
+    [Fact]
+    public async Task Second_prompt_shows_after_the_first()
+    {
+        AgentHooks.SetAnswers(dir, true);
+        var a = Hook(Perm); var first = await Shown();
+        var b = Hook(Perm); var second = await Shown(first.Id);
+        AgentHooks.Answer(dir, second.Id, true);
+        await b.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(first.Id, (await Shown(second.Id)).Id);
+        AgentHooks.Answer(dir, first.Id, false);
+        Assert.Contains("deny", await a.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public void Ask_detail_shows_everything_or_says_so()
+    {
+        static (string Text, bool Cut) D(string j) => AgentHooks.AskDetail(System.Text.Json.JsonDocument.Parse(j).RootElement);
+        Assert.Equal(("command: a\nb\nn: 5", false), D("""{"command":"a\nb","n":5}"""));
+        Assert.Equal("command: rm \\u202ex", D("""{"command":"rm \u202ex"}""").Text); // right-to-left override
+        Assert.True(D($$"""{"c":"{{new string('x', 20_000)}}"}""").Cut);
+    }
+
+    [Fact]
+    public void Only_claudes_permission_hook_gets_the_long_timeout()
+    {
+        int T(string agent, string ev) => (int)AgentHooks.Apply(new(), AgentHooks.Command("r", agent, null))["hooks"]![ev]![0]!["hooks"]![0]!["timeout"]!;
+        Assert.Equal((AgentHooks.WaitSeconds, 10, 10), (T("claude", "PermissionRequest"), T("claude", "SessionStart"), T("codex", "PermissionRequest")));
+    }
 }

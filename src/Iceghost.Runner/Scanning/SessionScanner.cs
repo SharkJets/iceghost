@@ -64,7 +64,12 @@ public sealed class SessionScanner(ScanRoots roots, Func<Runtime, IReadOnlyList<
     const int HeadLines = 50;
     readonly Dictionary<string, (DateTime Mtime, long Len, SessionSnapshot? Snap)> cache = new();
 
-    public IReadOnlyList<SessionReport> Scan(DateTimeOffset now)
+    readonly Lock gate = new();
+
+    /// <summary>Called from the runner loop and from every running turn at once: the cache allows one at a time.</summary>
+    public IReadOnlyList<SessionReport> Scan(DateTimeOffset now) { lock (gate) return ScanCore(now); }
+
+    IReadOnlyList<SessionReport> ScanCore(DateTimeOffset now)
     {
         var files = new List<(Runtime Rt, string Path, DateTime Mtime)>();
         foreach (var (rt, root) in new[] { Runtime.Claude, Runtime.Codex, Runtime.Pi }.SelectMany(r => roots.For(r).Select(p => (r, p))))
@@ -104,7 +109,7 @@ public sealed class SessionScanner(ScanRoots roots, Func<Runtime, IReadOnlyList<
                     var (state, blocked) = StateClassifier.Classify(s, now, hook);
                     reports.Add(new(s.Runtime, s.SessionId, s.Cwd, s.Title, state, s.LastActivity, s.Tail)
                     {
-                        Permission = s.Permission, Blocked = blocked,
+                        Permission = s.Permission, Blocked = blocked, Ask = blocked == "permission" ? hook?.Ask : null,
                         ContextTokens = s.ContextTokens, ContextWindow = s.ContextWindow, CacheTtlMinutes = s.CacheTtlMinutes,
                         LastAction = blocked is not null && blocked == hook?.Kind && hook.Detail is { } d ? d : s.LastAction, // what it asks, not the tool name
                     });

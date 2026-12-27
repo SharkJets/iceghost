@@ -72,6 +72,15 @@ export function enrollCommand(os: RunnerOs, server: string, token: string): stri
 const agents: Record<string, [string, string]> = { claude: ['C', 'Claude Code'], codex: ['X', 'Codex'], pi: ['π', 'pi'] }
 export const agent = (runtime: string) => { const a = agents[runtime]; return { badge: a?.[0] ?? runtime.slice(0, 1).toUpperCase(), name: a?.[1] ?? runtime } }
 
+/** Permission modes offered for a new session; '' keeps the agent's own settings. Must match StartModes in Contracts.cs. */
+export const startModes: Record<string, [string, string][]> = {
+  claude: [['', 'My Claude Code settings'], ['plan', 'Plan only, no changes'], ['acceptEdits', 'Accept file edits'], ['auto', 'Auto mode']],
+  codex: [['', 'My Codex settings'], ['read-only', 'Read only'], ['workspace-write', 'Write in the project folder']],
+}
+/** Folders a machine already has sessions in, most recently used first. */
+export const foldersOf = (rows: { machineId: number; cwd: string; lastActivity: string; starting?: boolean }[], machineId: number | null) =>
+  [...new Set(rows.filter(r => r.machineId === machineId && !r.starting).sort((a, b) => Date.parse(b.lastActivity) - Date.parse(a.lastActivity)).map(r => r.cwd))]
+
 /** "Bash: dotnet test" -> verb "Bash", arg "dotnet test". */
 export function splitAction(a: string): { verb: string; arg: string } {
   const i = a.indexOf(': ')

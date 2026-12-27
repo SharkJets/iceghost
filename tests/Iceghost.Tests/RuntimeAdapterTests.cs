@@ -423,4 +423,36 @@ public sealed class RuntimeAdapterTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    [Fact]
+    public async Task Start_arguments_and_codex_thread_id()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var win = OperatingSystem.IsWindows();
+            string Fake(string line)
+            {
+                var p = Path.Combine(dir, Guid.NewGuid().ToString("N") + (win ? ".cmd" : ".sh"));
+                File.WriteAllText(p, win ? $"@echo %*>\"%~dpn0.args\"\r\n{line}" : $"#!/bin/sh\necho \"$*\" > \"${{0%.sh}}.args\"\n{line}");
+                if (!win) File.SetUnixFileMode(p, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                return p;
+            }
+            string Echo(params string[] l) => string.Concat(l.Select(x => win ? $"@echo {x}\r\n" : $"echo '{x}'\n"));
+            string Args(string p) => File.ReadAllText(Path.ChangeExtension(p, ".args")).Trim();
+            var id = Guid.NewGuid().ToString();
+            RunnerCommand Start(Runtime rt, string? perm) => new(1, rt, id, dir, "hi") { Kind = CommandKind.Start, Permission = perm };
+            var ids = new List<string>();
+
+            var codex = Fake(Echo("""{"type":"thread.started","thread_id":"t-1"}""", """{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}"""));
+            Assert.Equal(new CommandResult(true, "ok"), await ((IRuntimeAdapter)new CodexAdapter([], T, codex)).StartAsync(Start(Runtime.Codex, "read-only"), ids.Add, default));
+            Assert.Equal(["t-1"], ids);
+            Assert.Equal("exec --json --skip-git-repo-check -c sandbox_mode=read-only -", Args(codex));
+
+            var claude = Fake(Echo("""{"result":"ok"}"""));
+            Assert.Equal(new CommandResult(true, "ok"), await ((IRuntimeAdapter)new ClaudeAdapter([], T, claude)).StartAsync(Start(Runtime.Claude, "plan"), ids.Add, default));
+            Assert.Equal($"--print --output-format json --permission-mode plan --session-id {id}", Args(claude));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

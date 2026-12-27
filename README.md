@@ -6,6 +6,8 @@ You start a long agent session on a PC and walk away. It finishes, or it stops t
 
 - **See state.** A list of recent sessions from all your machines, each marked `working`, `needsInput`, `done` or `stalled`.
 - **Send a message.** Type into the web app, PWA or desktop app; the session continues on its own machine.
+- **Start a session.** Pick a machine, an agent and a folder, and type the first message.
+- **Allow or deny.** Answer Claude Code's permission prompts from your phone.
 - **Resume.** A session that stopped, hung or lost its process to a reboot is resumed headlessly by the same message.
 
 A small runner on each PC reads the transcript files the CLIs already write. Hooks it installs for Claude Code and Codex make their state exact.
@@ -43,6 +45,24 @@ The prompt goes to the CLI on stdin, never on the command line (the one exceptio
 | Codex | `codex exec resume --json --skip-git-repo-check EXTRA ID -` |
 | pi | `pi --mode json --print --no-extensions EXTRA --session-id ID` |
 
+### New sessions
+
+**New session** on the Sessions page starts one on any online machine with an up-to-date runner:
+
+| CLI | Command |
+|---|---|
+| Claude Code | `claude --print --output-format json EXTRA --session-id ID` |
+| Codex | `codex exec --json --skip-git-repo-check EXTRA -` |
+| pi | `pi --mode json --print --no-extensions EXTRA --session-id ID` (creates the session when the id is new) |
+
+- Folders are limited to those the machine already has a listed session in. Both the server and the runner check this.
+- **Permissions** keeps the agent's own settings unless you pick another mode. Modes that skip every check are not offered. Codex cannot ask for permission headlessly: what its sandbox does not allow is refused.
+- Codex picks its own session id once it runs; the link you were on follows it.
+
+### Queued messages
+
+There is no limit on how many messages you can queue. One session runs one message at a time; up to `maxParallel` sessions run at once. Messages that have not begun survive a runner restart. The one that was running fails instead of running twice, since it may have done half its work. A failed message stays on the session page until you dismiss it.
+
 You can attach a screenshot to a message (Screenshot button, phone gallery or camera, or paste into the message box). It is resized to 2400 px, kept on the server only until the message finishes, saved on the PC under the runner's state dir `attachments/` (files are deleted after 7 days), and its path is appended to the prompt. Claude gets `--add-dir` for that folder.
 
 The web app is a Vue SPA served by the API. The same SPA is the PWA and the Electron window.
@@ -64,12 +84,24 @@ While the runner executes a command for a session, that session shows `working`.
 
 The runner installs these at every start; there is nothing to run. It adds one command hook for `SessionStart`, `PermissionRequest` and `PreToolUse` (only `AskUserQuestion|request_user_input`) to `~/.claude/settings.json` and `~/.codex/hooks.json` (`CLAUDE_CONFIG_DIR` / `CODEX_HOME` respected), next to any hooks already there. A file is only written when something changed (first start, or the binary or `--state-dir` moved); the first write keeps a `.iceghost.bak` copy. It skips an agent whose folder does not exist and leaves a file it cannot parse alone. The startup log shows what it did. Codex may ask you to trust the new hooks once. To opt out, set `"hooks": false` in `config.json`: the next start removes them.
 
-Each hook writes a small status file under the state dir `hooks/` and prints nothing. The runner then knows:
+Each hook writes a small status file under the state dir `hooks/` and prints nothing, except to pass on your answer to a permission prompt (below). The runner then knows:
 
 - a session is waiting on a permission prompt or a question right away, with what it wants to run or the question itself;
 - a tool call pending for a long time is a running tool, not a prompt: it shows `working`, and `stalled` after 1 hour.
 
 A hook event counts until the transcript moves past it. Sessions started before the runner first installed the hooks use the rules above until they are resumed. An approved tool that runs for a long time keeps showing **Needs your permission** until it finishes.
+
+### Allow or deny from anywhere (Claude Code)
+
+When Claude Code asks for permission, the session page shows everything the tool would do, with **Allow once** and **Deny**. It works for sessions in a terminal and for turns IceGhost runs. In a terminal the normal prompt stays usable, and the first answer wins.
+
+- The hook waits up to 6 hours, only while the runner is running and connected to a server that supports this. If a prompt in an IceGhost turn is not answered, it is denied.
+- A turn that waits for you keeps its `maxParallel` slot.
+- Your own scripts that run `claude -p` are not affected: they never wait.
+- A request too long to show in full (20 000 characters) can only be denied remotely.
+- After you allow something at the PC, the request can stay on the page until that command finishes. Answering it then does nothing.
+- Codex and pi: answer at the PC. Codex shows its own prompt only after the hook returns, so waiting would freeze it.
+- Sessions that were open before the runner was updated need a restart (or resume) to pick up the new hook.
 
 ## Context and cache
 
@@ -84,10 +116,10 @@ Every message resumes the whole conversation. Within the prompt-cache lifetime t
 - Without hooks, states are heuristics read from the transcript, not from the process. A question that does not end in `?` shows as `done`; a slow tool call shows as `needsInput` after 2 minutes. Hooks fix the second (see Hooks); the first stays (the agent ends its turn either way).
 - A Codex turn that ends with an error is shown as an assistant entry `error: ...`, and the session is `done`.
 - Iceghost never kills a process. If a TUI is hung, resume the session from Iceghost (both append to the same transcript) and close the old TUI yourself.
-- Headless Claude may block on a tool permission prompt. Pass a permission flag through `extraArgs` (see Enroll a machine), for example `--permission-mode acceptEdits`.
+- When a tool needs permission in a headless Claude turn, it waits for your answer (see Allow or deny from anywhere). To avoid the prompts, pass a permission flag through `extraArgs` (see Enroll a machine), for example `--permission-mode acceptEdits`.
 - The runner only acts on sessions in its own latest scan. A message for a session it has not listed fails with `unknown session on this machine`; the runtime and working directory always come from the scan, not from the server.
 - Only the newest 50 transcripts modified in the last 14 days are listed. Each session shows its last 40 messages (tool calls between them included, shortened), each cut to 1000 characters (the newest reply to 16 000, tool entries to 300; about 60 000 characters per session). Subagent transcripts are skipped.
-- One admin password. No invites, no new-session creation, no push notifications.
+- One admin password. No invites, no push notifications.
 - A command times out after `timeoutMinutes` (default 30).
 
 ## Where sessions are found
@@ -309,6 +341,7 @@ Only state changes notify; a session first seen already in that state, and a res
 - A runner report only ever changes its own machine's sessions. A PC enrolled twice leaves its old machine entry behind; delete that entry on the Machines page to drop its sessions.
 - Auth cookie `ig_auth`: HttpOnly, Secure (unless `ICEGHOST_DEV=1`), SameSite Lax, 30 days sliding. Changing `ICEGHOST_ADMIN_PASSWORD` and restarting signs out every session; logout only signs out the current browser.
 - CSRF: on top of SameSite, non-GET requests to `/api` are rejected with 403 when `Sec-Fetch-Site` is present and is not `same-origin` or `none`.
+- Whoever can log in can start sessions in known folders and allow Claude Code's permission prompts. `"hooks": false` in the runner's `config.json` turns remote answers off for that machine.
 - The prompt is written to the CLI's stdin, so it never appears in process listings. The session id must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Messages are 1 to 100000 characters (16000 when Codex is busy and the message has to go through `codex queue`). CLI error output sent back is redacted for bearer tokens and keys.
 - Never commit `.env` (it is gitignored) or a real `config.json`.
 

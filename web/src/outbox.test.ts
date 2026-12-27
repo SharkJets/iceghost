@@ -12,6 +12,11 @@ describe('visibleCommands', () => {
     const r = visibleCommands([c(1, 'failed', '2026-01-01T11:00:00Z'), c(2, 'failed', '2026-01-01T13:00:00Z')], tail)
     expect(r.map(x => x.id)).toEqual([2])
   })
+  it('keeps a failure until it is dismissed, however old', () => {
+    const f = { ...c(1, 'failed', '2026-01-01T11:00:00Z'), keepFailed: true }
+    expect(visibleCommands([f], tail).map(x => x.id)).toEqual([1])
+    expect(visibleCommands([{ ...f, output: 'dismissed' }], tail)).toEqual([])
+  })
   it('hides dismissed even when newer than tail', () => {
     const d = { ...c(1, 'failed', '2026-01-01T13:00:00Z'), output: 'dismissed' }
     expect(visibleCommands([d], tail)).toEqual([])

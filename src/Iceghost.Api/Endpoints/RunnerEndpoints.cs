@@ -38,8 +38,10 @@ public static class RunnerEndpoints
             return Results.NoContent();
         });
 
-        g.MapGet("/commands", async (HttpContext http, IceStore store, IHostApplicationLifetime life, int? waitSeconds, bool? fresh) =>
+        g.MapGet("/commands", async (HttpContext http, IceStore store, IHostApplicationLifetime life, int? waitSeconds, bool? fresh, string? held) =>
         {
+            http.Response.Headers["X-Iceghost-Answers"] = "1"; // tells the runner a waiting permission hook can get an answer from here
+            var holding = (held ?? "").Split(',').Select(h => long.TryParse(h, out var n) ? n : 0).Where(n => n > 0).Take(1000).ToList();
             var id = (long)http.Items[MachineKey]!;
             var first = fresh == true;
             var deadline = time.GetTimestamp() + TimeSpan.FromSeconds(ClampWait(waitSeconds ?? 0)).Ticks * time.TimestampFrequency / TimeSpan.TicksPerSecond;
@@ -48,7 +50,7 @@ public static class RunnerEndpoints
             while (true)
             {
                 if (life.ApplicationStopping.IsCancellationRequested) return Results.Json(Array.Empty<RunnerCommand>(), IceJson.Options);
-                var cmds = store.TakeCommands(id, time.GetUtcNow(), first);
+                var cmds = store.TakeCommands(id, time.GetUtcNow(), first, holding);
                 first = false;
                 if (cmds.Count > 0 || time.GetTimestamp() >= deadline) return Results.Json(cmds, IceJson.Options);
                 // ponytail: 1 s DB polling, signal per machine if latency matters
@@ -67,8 +69,8 @@ public static class RunnerEndpoints
                 ? Results.NoContent() : Results.NotFound();
         });
 
-        g.MapPost("/commands/{id:long}/heartbeat", (HttpContext http, IceStore store, long id) =>
-            store.Heartbeat((long)http.Items[MachineKey]!, id, time.GetUtcNow()) ? Results.NoContent() : Results.NotFound());
+        g.MapPost("/commands/{id:long}/heartbeat", (HttpContext http, IceStore store, long id, string? sessionId) =>
+            store.Heartbeat((long)http.Items[MachineKey]!, id, time.GetUtcNow(), sessionId) ? Results.NoContent() : Results.NotFound());
 
         return app;
     }

@@ -14,6 +14,7 @@ public sealed class MachineEntity
     public string? RunnerVersion { get; set; }
     public bool NotifyNeedsInput { get; set; }
     public bool NotifyDone { get; set; }
+    public string? Agents { get; set; } // "claude,codex"; null = old runner
 }
 
 public sealed class SessionEntity
@@ -28,6 +29,7 @@ public sealed class SessionEntity
     public string TailJson { get; set; } = "[]";
     public string? LastAction { get; set; }
     public string? Blocked { get; set; } // permission|question while NeedsInput
+    public string? AskJson { get; set; } // PermissionAsk while a hook waits for an answer
     public int? ContextTokens { get; set; }
     public int? ContextWindow { get; set; }
     public int? CacheTtlMinutes { get; set; }
@@ -56,6 +58,11 @@ public sealed class CommandEntity
     public DateTimeOffset? HeartbeatAt { get; set; }
     public byte[]? Image { get; set; } // only while pending; cleared when the command finishes
     public string? ImageType { get; set; }
+    public string? Kind { get; set; } // CommandKind; null = message
+    public string? AskId { get; set; }
+    public string? Permission { get; set; } // start only
+    public string? StartId { get; set; } // start only: the id the session was created under (Codex replaces it with its own)
+    public bool KeepFailed { get; set; } // a failure stays listed until dismissed; false on rows from before this existed
 }
 
 public sealed class IceDb(DbContextOptions<IceDb> options) : DbContext(options)

@@ -24,6 +24,8 @@ const os = ref<string | null>(null)
 const url = `/api/sessions/${props.machineId}/${encodeURIComponent(props.sessionId)}`
 usePoll(async () => {
   try { d.value = await api<SessionDetail>(url); loadErr.value = false
+    // Codex replaces the id a new session was created under with its own
+    if (d.value.session.sessionId !== props.sessionId) { location.replace(`#/s/${props.machineId}/${encodeURIComponent(d.value.session.sessionId)}`); return }
     const m = (await api<MachineRow[]>('/api/machines').catch(() => null))?.find(m => String(m.id) === props.machineId)
     seen.value = m?.lastSeen; os.value = m?.os ?? null }
   catch (e) { if (e instanceof Unauthorized) emit('unauth'); else loadErr.value = true; throw e }
@@ -63,7 +65,7 @@ const onPaste = (e: ClipboardEvent) => {
 
 const send = guard(async () => {
   const t = text.value.trim()
-  if (!t && !img.value) return
+  if ((!t && !img.value) || d.value?.session.starting) return
   err.value = ''
   sending.value = true
   try { await api(url + '/messages', 'POST', { text: t, image: img.value?.data, imageType: img.value?.type }); text.value = ''; clearImg(); d.value = await api<SessionDetail>(url); window.scrollTo({ top: 0, behavior: 'smooth' }); ta.value?.focus() }
@@ -92,6 +94,15 @@ const compact = guard(async () => {
   catch (e) { if (e instanceof Unauthorized) emit('unauth'); else err.value = e instanceof Error && !/^\d+$/.test(e.message) ? e.message : 'Compact failed' }
 })
 
+const answer = guard(async (allow: boolean) => {
+  const ask = d.value?.session.ask
+  if (!ask) return
+  err.value = ''
+  try { await api(url + '/answer', 'POST', { askId: ask.id, allow }) }
+  catch (e) { if (e instanceof Unauthorized) { emit('unauth'); return } err.value = e instanceof Error && !/^\d+$/.test(e.message) ? e.message : 'Answer not sent' }
+  d.value = await api<SessionDetail>(url).catch(() => d.value)
+})
+
 const dismiss = guard(async (id: number) => {
   err.value = ''
   try { await api(`${url}/commands/${id}/dismiss`, 'POST'); d.value = await api<SessionDetail>(url) }
@@ -118,9 +129,23 @@ const dismiss = guard(async (id: number) => {
     <div class="flex flex-wrap items-start gap-5">
       <section aria-labelledby="h-conv" class="flex min-w-0 flex-[999_1_560px] flex-col gap-4">
         <h2 id="h-conv" class="sr-only">Conversation, newest first</h2>
+        <section v-if="d.session.ask" aria-labelledby="h-ask" class="space-y-3 rounded-xl border border-needs/60 bg-card p-4">
+          <h3 id="h-ask" class="font-semibold text-needs">Allow {{ d.session.ask.tool }}?</h3>
+          <pre tabindex="0" class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-panel p-3 font-mono text-xs text-ink [overflow-wrap:anywhere]">{{ d.session.ask.detail || '(no details)' }}</pre>
+          <p v-if="d.session.answered" role="status" class="text-sm text-muted">{{ d.session.answered === 'allow' ? 'Allowed' : 'Denied' }}, waiting for the PC...</p>
+          <template v-else>
+            <p v-if="d.session.ask.cut" class="text-sm text-stall">Too long to show in full. You can deny it here, or allow it at the PC.</p>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" class="min-h-12 flex-1 rounded-lg border border-edge px-4 font-semibold text-ink hover:bg-raised disabled:opacity-50" :disabled="offline" @click="answer(false)">Deny</button>
+              <button type="button" class="min-h-12 flex-1 rounded-lg bg-brand px-4 font-semibold text-white disabled:opacity-50" :disabled="offline || d.session.ask.cut" @click="answer(true)">Allow once</button>
+            </div>
+          </template>
+        </section>
+        <p v-else-if="d.session.blocked === 'permission'" role="status" class="rounded-xl border border-needs/60 bg-card p-4 text-sm text-needs">Waiting for permission at the PC. This one can't be answered from here.</p>
         <div class="sticky top-0 [@media(max-height:500px)]:static z-10 bg-night py-2">
           <p v-if="offline" role="status" class="mb-2 rounded bg-panel p-2 text-sm text-stall">This PC is offline (last seen {{ seen ? ago(seen, now) : 'never' }}). Messages can't be delivered.</p>
           <p v-if="cold" role="status" class="mb-2 rounded bg-panel p-2 text-sm text-stall">{{ cold }}</p>
+          <p v-if="d.session.starting && d.session.state !== 'stalled'" role="status" class="mb-2 rounded bg-panel p-2 text-sm text-link">Starting the session. You can send more once it is running.</p>
           <label for="msg" class="mb-2 block text-sm font-semibold">Message the agent</label>
           <textarea id="msg" ref="ta" v-model="text" rows="2" aria-describedby="msg-hint" class="w-full resize-y rounded-xl border border-edge bg-panel p-3 text-ink outline-none"
             @keydown.enter.ctrl.prevent="send" @keydown.enter.meta.prevent="send" @paste="onPaste"></textarea>
@@ -132,7 +157,7 @@ const dismiss = guard(async (id: number) => {
           <div class="mt-2 flex items-center justify-end gap-2">
             <input ref="pick" type="file" accept="image/*" class="hidden" @change="onPick" />
             <button type="button" class="flex min-h-12 shrink-0 items-center gap-2 rounded-xl border border-edge px-3 text-sm text-ink" title="Attach or paste a screenshot" aria-label="Attach or paste a screenshot" @click="pick?.click()"><Icon name="image" /><span class="hidden min-[360px]:inline">Screenshot</span></button>
-            <button type="button" class="flex min-h-12 shrink-0 items-center gap-2 rounded-xl bg-brand px-5 font-semibold text-white disabled:opacity-50" :disabled="sending || offline" @click="send"><Icon name="send" />Send</button>
+            <button type="button" class="flex min-h-12 shrink-0 items-center gap-2 rounded-xl bg-brand px-5 font-semibold text-white disabled:opacity-50" :disabled="sending || offline || d.session.starting" @click="send"><Icon name="send" />Send</button>
           </div>
           <p v-if="err" role="alert" class="mt-1 text-sm text-bad">{{ err }}</p>
         </div>
@@ -144,6 +169,7 @@ const dismiss = guard(async (id: number) => {
             <span class="flex flex-wrap items-center justify-end gap-x-3 text-sm" :class="tones[label(c).tone]">
               <span class="inline-flex items-center gap-1.5"><span v-if="label(c).tone === 'busy'" class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"></span>{{ label(c).text }}</span>
               <button v-if="pending(c)" type="button" class="inline-flex min-h-11 items-center px-1 font-semibold text-link" @click="dismiss(c.id)">Cancel message</button>
+              <button v-else-if="c.status === 'failed'" type="button" class="inline-flex min-h-11 items-center px-1 font-semibold text-link" @click="dismiss(c.id)">Dismiss</button>
             </span>
             <span v-if="c.output" :title="c.output" class="line-clamp-3 whitespace-pre-wrap break-words font-mono text-xs text-muted">{{ c.output }}</span>
           </li>

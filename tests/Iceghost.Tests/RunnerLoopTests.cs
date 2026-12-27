@@ -513,4 +513,66 @@ public class RunnerLoopTests
         Assert.False(ran);
         Assert.Equal(new CommandResult(false, "bad attachment"), Body<CommandResult>(h.Snapshot().First(c => c.Path.EndsWith("/9/result")).Body));
     }
+
+    private sealed class Starter : IRuntimeAdapter
+    {
+        public readonly TaskCompletionSource Go = new();
+        public readonly List<string> Log = [];
+        public Task<CommandResult> SendAsync(RunnerCommand c, CancellationToken ct) { lock (Log) Log.Add("send " + c.Text); return Task.FromResult(new CommandResult(true, "x")); }
+        public async Task<CommandResult> StartAsync(RunnerCommand c, Action<string> onSession, CancellationToken ct)
+        {
+            lock (Log) Log.Add("start " + c.Text);
+            onSession("real");
+            await Go.Task;
+            lock (Log) Log.Add("end");
+            return new(true, "x");
+        }
+    }
+
+    private static async Task Eventually(Func<bool> ok) { for (var i = 0; i < 200 && !ok(); i++) await Task.Delay(25); Assert.True(ok()); }
+
+    [Fact]
+    public async Task Start_reports_new_id_holds_follow_ups_and_lets_answers_through()
+    {
+        var polls = 0; var a = new Starter(); var answers = new List<(string, bool)>();
+        var start = new RunnerCommand(1, Runtime.Codex, Guid.NewGuid().ToString(), "C:\\p", "go") { Kind = CommandKind.Start };
+        var t = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1));
+        var h = new Handler(r => r.RequestUri!.AbsolutePath != "/api/runner/commands" ? new(HttpStatusCode.NoContent) : Json(Interlocked.Increment(ref polls) switch
+        {
+            1 => new[] { start },
+            2 => new[] { new RunnerCommand(2, Runtime.Codex, "real", "C:\\p", "more"), new RunnerCommand(3, Runtime.Codex, "real", "C:\\p", "allow") { Kind = CommandKind.Answer, AskId = "q" } },
+            _ => Array.Empty<RunnerCommand>(),
+        })) { Time = t };
+        var loop = new RunnerLoop(new ServerClient(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, "tok"),
+            _ => [S("s1"), S("real") with { Runtime = Runtime.Codex }], _ => a, t, agents: [Runtime.Codex], answer: (id, ok) => { answers.Add((id, ok)); return true; });
+        using var cts = new CancellationTokenSource();
+        var run = loop.RunAsync(cts.Token);
+        await Eventually(() => h.Snapshot().Any(c => c.Path == "/api/runner/commands/1/heartbeat?sessionId=real"));
+        await Eventually(() => { t.Advance(TimeSpan.FromSeconds(5)); return h.Snapshot().Any(c => c.Path == "/api/runner/commands/3/result"); });
+        Assert.Equal([("q", true)], answers);
+        await Eventually(() => { t.Advance(TimeSpan.FromSeconds(5)); return h.Snapshot().Any(c => c.Path.Contains("held=1,2") || c.Path.Contains("held=2,1")); });
+        lock (a.Log) Assert.Equal(["start go"], a.Log); // same session under its new id: still one at a time
+        a.Go.SetResult();
+        await Eventually(() => { lock (a.Log) return a.Log.Count == 3; });
+        Assert.Equal(["start go", "end", "send more"], a.Log);
+        cts.Cancel();
+        await run;
+    }
+
+    [Theory]
+    [InlineData("C:\\elsewhere", null, "no session on this machine uses that folder")]
+    [InlineData("C:\\p", "bypassPermissions", "unsupported permission mode")]
+    public async Task Start_outside_the_rules_never_runs(string cwd, string? permission, string error)
+    {
+        var polls = 0; var a = new Starter();
+        var (loop, h, _) = Make(r => r.RequestUri!.AbsolutePath != "/api/runner/commands" ? new(HttpStatusCode.NoContent)
+            : Json(Interlocked.Increment(ref polls) == 1 ? new[] { new RunnerCommand(1, Runtime.Claude, Guid.NewGuid().ToString(), cwd, "x") { Kind = CommandKind.Start, Permission = permission } } : []), _ => a);
+        using var cts = new CancellationTokenSource();
+        var run = loop.RunAsync(cts.Token);
+        await Eventually(() => h.Snapshot().Any(c => c.Path == "/api/runner/commands/1/result"));
+        Assert.Contains(error, h.Snapshot().First(c => c.Path.EndsWith("/result")).Body);
+        Assert.Empty(a.Log);
+        cts.Cancel();
+        await run;
+    }
 }

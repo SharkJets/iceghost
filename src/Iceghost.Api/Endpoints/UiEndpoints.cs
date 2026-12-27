@@ -18,11 +18,22 @@ public static class UiEndpoints
 {
     public sealed record LoginBody(string? Password);
     public sealed record MessageBody(string? Text, string? Image = null, string? ImageType = null);
+    public sealed record StartBody(long MachineId, string? Runtime, string? Cwd, string? Text, string? Permission = null, string? Image = null, string? ImageType = null);
+    public sealed record AnswerBody(string? AskId, bool? Allow);
     public sealed record NameBody(string? Name);
     public sealed record MachineBody(string? Name);
     public sealed record NotifyBody(bool NeedsInput, bool Done);
 
     const int MaxImage = 3 * 1024 * 1024;
+
+    /// <summary>Null when the text and optional screenshot can be sent.</summary>
+    static IResult? MessageProblem(string text, string? image, string? imageType, out byte[]? img)
+    {
+        img = null;
+        if (text.Length > 100_000) return Results.BadRequest();
+        if (image is not null) return ImageOk(image, imageType, out img, out var why) ? null : Results.Json(new { error = why }, statusCode: 400);
+        return string.IsNullOrWhiteSpace(text) ? Results.BadRequest() : null;
+    }
 
     /// <summary>Allowlisted type, valid base64, size cap, and magic bytes that match the declared type.</summary>
     static bool ImageOk(string b64, string? type, out byte[]? bytes, out string why)
@@ -74,19 +85,34 @@ public static class UiEndpoints
         api.MapPost("/sessions/{machineId:long}/{sessionId}/messages", (IceStore s, long machineId, string sessionId, MessageBody? body) =>
         {
             var text = body?.Text ?? "";
-            if (text.Length > 100_000) return Results.BadRequest();
-            byte[]? img = null;
-            if (body?.Image is { } b64)
-            {
-                if (!ImageOk(b64, body.ImageType, out img, out var why)) return Json(new { error = why }, 400);
-            }
-            else if (string.IsNullOrWhiteSpace(text)) return Results.BadRequest();
+            if (MessageProblem(text, body?.Image, body?.ImageType, out var img) is { } bad) return bad;
             try
             {
                 return s.Enqueue(machineId, sessionId, text, DateTimeOffset.UtcNow, img, body?.ImageType) is { } id
                     ? Json(new { id }, 202) : Results.NotFound();
             }
             catch (MachineOfflineException e) { return Json(new { error = e.Message }, 409); }
+        });
+
+        api.MapPost("/sessions", (IceStore s, StartBody? body) =>
+        {
+            var text = body?.Text ?? "";
+            if (MessageProblem(text, body?.Image, body?.ImageType, out var img) is { } bad) return bad;
+            Runtime? rt = body!.Runtime switch { "claude" => Runtime.Claude, "codex" => Runtime.Codex, "pi" => Runtime.Pi, _ => null };
+            if (rt is null || string.IsNullOrEmpty(body.Cwd)) return Results.BadRequest();
+            try
+            {
+                return s.StartSession(body.MachineId, rt.Value, body.Cwd, text, string.IsNullOrEmpty(body.Permission) ? null : body.Permission, DateTimeOffset.UtcNow, img, body.ImageType) is { } id
+                    ? Json(new { sessionId = id }, 202) : Results.NotFound();
+            }
+            catch (Exception e) when (e is MachineOfflineException or RefusedException) { return Json(new { error = e.Message }, 409); }
+        });
+
+        api.MapPost("/sessions/{machineId:long}/{sessionId}/answer", (IceStore s, long machineId, string sessionId, AnswerBody? body) =>
+        {
+            if (string.IsNullOrEmpty(body?.AskId) || body.Allow is not { } allow) return Results.BadRequest();
+            try { return s.Answer(machineId, sessionId, body.AskId, allow, DateTimeOffset.UtcNow) ? Results.StatusCode(202) : Results.NotFound(); }
+            catch (Exception e) when (e is MachineOfflineException or RefusedException) { return Json(new { error = e.Message }, 409); }
         });
 
         api.MapPut("/sessions/{machineId:long}/{sessionId}/name", (IceStore s, long machineId, string sessionId, NameBody? body) =>

@@ -48,7 +48,7 @@ public class UiEndpointsTests
         var c = f.CreateClient();
         var body = JsonContent.Create(new { text = "x", name = "n" });
         foreach (var (m, u) in new[] {
-            ("GET", "/api/sessions"), ("GET", "/api/sessions/1/s1"), ("POST", "/api/sessions/1/s1/messages"),
+            ("GET", "/api/sessions"), ("GET", "/api/sessions/1/s1"), ("POST", "/api/sessions/1/s1/messages"), ("POST", "/api/sessions"), ("POST", "/api/sessions/1/s1/answer"),
             ("GET", "/api/machines"), ("POST", "/api/machines"), ("DELETE", "/api/machines/1"), ("POST", "/api/logout") })
         {
             var r = await c.SendAsync(new HttpRequestMessage(new HttpMethod(m), u) { Content = m == "POST" ? body : null });
@@ -295,4 +295,23 @@ public class UiEndpointsTests
     [Fact]
     public async Task Message_empty_no_image_400() =>
         Assert.Equal(HttpStatusCode.BadRequest, (await MessageWith(new { text = " ", imageType = "image/png" })).StatusCode);
+
+    [Fact]
+    public async Task Start_and_answer_status_codes()
+    {
+        using var f = Make();
+        var (c, _) = await LoggedIn(f);
+        var s = f.Services.GetRequiredService<IceStore>();
+        var (id, _) = s.CreateMachine("d");
+        s.ApplyReport(id, new RunnerReport("h", "o", [new SessionReport(Runtime.Claude, "s1", "/p", null, SessionState.NeedsInput, DateTimeOffset.UtcNow, []) { Blocked = "permission", Ask = new("a1", "Bash", "ls") }]) { Agents = [Runtime.Claude] }, DateTimeOffset.UtcNow);
+        async Task<HttpStatusCode> Start(object b) => (await c.PostAsJsonAsync("/api/sessions", b)).StatusCode;
+        Assert.Equal(HttpStatusCode.Accepted, await Start(new { machineId = id, runtime = "claude", cwd = "/p", text = "x", permission = "" }));
+        Assert.Equal(HttpStatusCode.Conflict, await Start(new { machineId = id, runtime = "claude", cwd = "/etc", text = "x" }));
+        Assert.Equal(HttpStatusCode.BadRequest, await Start(new { machineId = id, runtime = "bash", cwd = "/p", text = "x" }));
+        Assert.Equal(HttpStatusCode.BadRequest, await Start(new { machineId = id, runtime = "claude", cwd = "/p", text = " " }));
+        async Task<HttpStatusCode> Answer(object b) => (await c.PostAsJsonAsync($"/api/sessions/{id}/s1/answer", b)).StatusCode;
+        Assert.Equal(HttpStatusCode.BadRequest, await Answer(new { askId = "a1" })); // no silent default
+        Assert.Equal(HttpStatusCode.Accepted, await Answer(new { askId = "a1", allow = true }));
+        Assert.Equal(HttpStatusCode.Conflict, await Answer(new { askId = "a1", allow = true }));
+    }
 }

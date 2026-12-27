@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { ago, agent, coldCache, commandLabel, contextLabel, tokens, enrollCommand, guessOs, isOffline, matches, parseVer, runnerOutdated, sessionLabel, shortOs, summary, splitAction } from './format'
+import { foldersOf, ago, agent, coldCache, commandLabel, contextLabel, tokens, enrollCommand, guessOs, isOffline, matches, parseVer, runnerOutdated, sessionLabel, shortOs, summary, splitAction } from './format'
 
 const now = new Date('2026-10-25T10:05:00Z')
 describe('ago', () => {
@@ -130,5 +130,11 @@ describe('context', () => {
     expect(coldCache({ ...r, lastActivity: at(180) }, now)).toBe('Cache expired (last turn 3h ago): the next message re-reads ~194k tokens at full price.')
     expect(coldCache({ ...r, contextTokens: 5000, lastActivity: at(180) }, now)).toBeNull()
     expect(coldCache({ ...r, cacheTtlMinutes: null, lastActivity: at(180) }, now)).toBeNull() // Codex: TTL unknown
+  })
+})
+describe('new session', () => {
+  it('offers the machine\'s own folders once, latest first, without sessions still starting', () => {
+    const r = (machineId: number, cwd: string, lastActivity: string, starting = false) => ({ machineId, cwd, lastActivity, starting })
+    expect(foldersOf([r(1, '/a', '2026-01-01'), r(1, '/b', '2026-01-03'), r(1, '/a', '2026-01-02'), r(2, '/c', '2026-01-04'), r(1, '/d', '2026-01-05', true)], 1)).toEqual(['/b', '/a'])
   })
 })

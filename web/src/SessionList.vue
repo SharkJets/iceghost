@@ -59,7 +59,10 @@ const reply = guard(async (r: SessionRow) => {
 <template>
   <div class="space-y-6">
     <header>
-      <h1 class="text-3xl font-semibold">Sessions</h1>
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-3xl font-semibold">Sessions</h1>
+        <a href="#/new" class="inline-flex min-h-12 items-center gap-2 rounded-xl bg-brand px-4 font-semibold text-white"><Icon name="plus" />New session</a>
+      </div>
       <p role="status" class="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-muted">
         <span v-if="counts.needsInput"><b class="font-bold text-needs">{{ counts.needsInput }} need you</b></span>
         <template v-if="counts.stalled"><span v-if="counts.needsInput" aria-hidden="true">·</span><span>{{ counts.stalled }} stalled</span></template>
@@ -107,7 +110,7 @@ const reply = guard(async (r: SessionRow) => {
             <input v-model="drafts[key(r)]" type="text" :aria-label="`Reply to ${sessionLabel(r)}`" @input="sent[key(r)] = false" placeholder="Reply..." class="min-h-12 w-full rounded-lg border border-edge bg-panel px-3 text-ink placeholder:text-muted" />
             <div class="flex gap-2">
               <button type="submit" :disabled="sending[key(r)] || !(drafts[key(r)] ?? '').trim() || offline(r.machineId)" class="min-h-12 flex-1 rounded-lg bg-brand px-3 font-semibold text-white disabled:opacity-50">{{ sending[key(r)] ? 'Sending...' : 'Send reply' }}</button>
-              <a :href="href(r)" class="inline-flex min-h-12 flex-1 items-center justify-center rounded-lg border border-edge px-3 font-semibold text-ink hover:bg-raised">Open session</a>
+              <a :href="href(r)" class="inline-flex min-h-12 flex-1 items-center justify-center rounded-lg border border-edge px-3 font-semibold text-ink hover:bg-raised">{{ r.ask ? 'Review request' : 'Open session' }}</a>
             </div>
             <p role="status" aria-live="polite" class="text-sm text-ok">{{ sent[key(r)] ? 'Sent' : '' }}</p>
             <p v-if="errs[key(r)]" role="alert" class="text-sm text-bad">{{ errs[key(r)] }}</p>
